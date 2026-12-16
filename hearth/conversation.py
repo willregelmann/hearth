@@ -135,6 +135,5 @@ def recent_turns(conn: sqlite3.Connection, agent: str, limit: int) -> list:
                         "AS woken_by FROM turns t WHERE t.agent=? ORDER BY t.id DESC LIMIT ?", (agent, limit)).fetchall()
 
 
-def ended_turns(conn: sqlite3.Connection, since: float, until: float) -> list:
-    return conn.execute("SELECT * FROM turns WHERE ended_at > ? AND ended_at <= ? ORDER BY ended_at",
-                        (since, until)).fetchall()
+def ended_turns(conn: sqlite3.Connection, since: float) -> list:
+    return conn.execute("SELECT * FROM turns WHERE ended_at > ? ORDER BY ended_at", (since,)).fetchall()
