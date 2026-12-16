@@ -1,6 +1,6 @@
 # Agent
 
-A registered Claude Code agent: a name and a manifest. The manifest is the whole of the agent as Hearth knows it: the folder its main [conversation](CONVERSATION.md) works in, the Claude Code configuration directory it uses, an optional model, the permission mode it runs with, extra environment, and the plugins it loads with the options each needs. Everything else the agent is lives in Claude Code, in that configuration directory.
+A registered Claude Code agent: a name and a manifest. The manifest is the whole of the agent as Hearth knows it: the folder its main [conversation](CONVERSATION.md) works in, the Claude Code configuration directory it uses, an optional model, the permission mode it runs with, extra environment, and the plugins it loads with the options each needs. What the agent says about itself is its [page](PAGE.md). Everything else it is lives in Claude Code, in that configuration directory.
 
 All of a home's agents run as one OS user. What keeps them apart is configuration, not custody: each has its own configuration directory unless its manifest points somewhere else, and nothing stops one from reading another's files or credentials.
 
@@ -12,6 +12,6 @@ All of a home's agents run as one OS user. What keeps them apart is configuratio
 - A declared plugin that could not be installed or loaded is reported on [status](../interfaces/STATUS.md), never silently missing.
 - **Adding, removing or reloading one agent never disturbs another.**
 - A manifest that can't be read is reported, and leaves a running conversation as it is.
-- Removing an agent stops its main conversation and keeps everything else: its directory, its conversations and its wakes. Registering it again brings the same conversation back.
+- Removing an agent stops its main conversation and keeps everything else: its directory, its page, its conversations and its wakes. Registering it again brings the same conversation back.
 - **An agent never waits for a person to allow something.** It runs in the permission mode its manifest names, or in one where Claude Code judges each action itself, and in its main conversation whatever would have been asked is refused instead.
 - A [wake](WAKE.md) and a conversation belong to exactly one agent.

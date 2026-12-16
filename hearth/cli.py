@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime
 
 from hearth import agent as agents
-from hearth import deliver, hook, keep, status, wake
+from hearth import deliver, hook, keep, page, status, wake
 from hearth.claude import PLUGIN_DIR, Claude, ClaudeError
 from hearth.db import opened, transaction
 from hearth.home import ConfigError, Home
@@ -76,7 +76,12 @@ def cmd_agent_add(args, home: Home) -> int:
         text = sys.stdin.read() if args.manifest == "-" else open(args.manifest).read()
     else:
         text = agents.render_default(workdir=args.workdir, config_dir=args.config_dir, model=args.model)
+    seed = open(args.page).read() if args.page else page.SEED.format(name=args.name)
     agent = agents.add(home, args.name, text)
+    try:
+        page.begin(agent, seed)
+    except FileExistsError:
+        print(f"{agent.name} already has a page, {page.path(agent)}, and keeps it")
     print(f"registered {agent.name} ({agent.manifest})")
     if not keep.is_kept(home):
         print("hearth keep is not running, so nothing keeps its main conversation going yet")
@@ -246,7 +251,7 @@ def cmd_plugin_dir(args, home: Home) -> int:
 
 
 def cmd_hook(args, home: Home) -> int:
-    return hook.run(sys.stdin.read(), os.environ)
+    return hook.run(sys.stdin.read(), os.environ, args.part)
 
 
 def cmd_watch(args, home: Home) -> int:
@@ -286,6 +291,7 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--workdir")
     add.add_argument("--config-dir")
     add.add_argument("--model")
+    add.add_argument("--page", metavar="FILE", help="what the agent's page starts with")
     add.set_defaults(fn=cmd_agent_add)
     rm = asub.add_parser("remove", help="unregister an agent")
     rm.add_argument("name")
@@ -322,7 +328,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("plugin-dir", help="print where Hearth's Claude Code plugin is").set_defaults(fn=cmd_plugin_dir)
 
-    sub.add_parser("hook", help="run by the plugin's hooks").set_defaults(fn=cmd_hook)
+    hk = sub.add_parser("hook", help="run by the plugin's hooks")
+    hk.add_argument("part", nargs="?", choices=sorted(hook.PARTS))
+    hk.set_defaults(fn=cmd_hook)
     sub.add_parser("watch", help="run by the plugin's monitor").set_defaults(fn=cmd_watch)
     return p
 

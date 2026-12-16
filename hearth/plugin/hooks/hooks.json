@@ -6,6 +6,10 @@
           {
             "type": "command",
             "command": "\"${HEARTH_PYTHON:-python3}\" -P -m hearth hook"
+          },
+          {
+            "type": "command",
+            "command": "\"${HEARTH_PYTHON:-python3}\" -P -m hearth hook page"
           }
         ]
       }

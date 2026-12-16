@@ -9,7 +9,7 @@ import time
 from typing import Mapping, Optional
 
 from hearth import agent as agents
-from hearth import conversation, deliver, wake
+from hearth import conversation, deliver, page, wake
 from hearth.db import opened, transaction
 from hearth.home import Home
 
@@ -81,6 +81,10 @@ def session_start(data: dict, env: Mapping[str, str], home: Home, now: float) ->
         return _adds("SessionStart", f"{guidance(agent, is_main, cli)}\n\n{pending_wakes(conn, agent, session_id, cli, now)}")
 
 
+def show_page(data: dict, env: Mapping[str, str], home: Home, now: float) -> dict:
+    return _adds("SessionStart", page.show(agents.load(home, env["HEARTH_AGENT"])))
+
+
 def session_end(data: dict, env: Mapping[str, str], home: Home, now: float) -> None:
     with opened(home) as conn, transaction(conn):
         conversation.ended(conn, data["session_id"], deliver.claude_pid(env), now, home.config(env).delay)
@@ -125,15 +129,20 @@ EVENTS = {
 }
 
 
-def run(stdin_text: str, env: Mapping[str, str]) -> int:
-    """One hook event. The plugin does nothing in a session that isn't one of Hearth's agents."""
+# What has a hook of its own because Claude Code limits what one may say, by the argument that asks for it.
+PARTS = {"page": show_page}
+
+
+def run(stdin_text: str, env: Mapping[str, str], part: Optional[str] = None) -> int:
+    """One hook event, or the named part of one. The plugin does nothing in a session that isn't one of
+    Hearth's agents."""
     event = "?"
     try:
         if not env.get("HEARTH_AGENT"):
             return 0
         data = json.loads(stdin_text)
         event = data["hook_event_name"]
-        answer = EVENTS[event](data, env, Home.from_env(env), time.time())
+        answer = (PARTS[part] if part else EVENTS[event])(data, env, Home.from_env(env), time.time())
         if answer:
             print(json.dumps(answer))
     except Exception as exc:

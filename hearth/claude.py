@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Optional
 
 import hearth
-from hearth import telemetry
+from hearth import page, telemetry
 from hearth.agent import Agent, command
 from hearth.home import Config, Home
 
@@ -181,7 +181,8 @@ class Claude:
             "worktree": {"bgIsolation": "none"},
             "autoMode": {"allow": ["$defaults", WAKES.format(command=command(sys.executable))]},
             # Nobody may be watching the main session, and a question nobody answers holds its turn forever.
-            "permissions": {"denyInsteadOfPrompting": main},
+            "permissions": {"denyInsteadOfPrompting": main,
+                            "allow": [f"{tool}(/{page.path(self.agent).resolve()})" for tool in ("Read", "Edit")]},
         }
 
     def _check_scrub(self, env: dict) -> None:

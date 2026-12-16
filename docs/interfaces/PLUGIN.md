@@ -8,7 +8,7 @@ Its hooks tell Hearth which sessions are running and how their turns end, and te
 
 | Part | What it does |
 |---|---|
-| Session start | Records the session as running. Tells the agent who it is, which of its conversations this is, how to wait, and its pending [wakes](../primitives/WAKE.md) |
+| Session start | Records the session as running. Tells the agent who it is, which of its conversations this is, how to wait, its pending [wakes](../primitives/WAKE.md), and its [page](../primitives/PAGE.md) |
 | Session end | Records that the session has ended |
 | Prompt | Records the turn, and shows it what is due when the prompt is Hearth's signal |
 | Turn end | Records whether the turn finished, failed or was interrupted |
