@@ -9,7 +9,7 @@ import time
 from typing import Mapping, Optional
 
 from hearth import agent as agents
-from hearth import conversation, deliver, own_time, page, wake
+from hearth import claude, conversation, deliver, own_time, page, wake
 from hearth.db import opened, transaction
 from hearth.home import Home
 from hearth.times import stamp
@@ -119,10 +119,14 @@ def prompt(data: dict, env: Mapping[str, str], home: Home, now: float) -> Option
 
 def _ends_turn(outcome: str):
     def ends(data: dict, env: Mapping[str, str], home: Home, now: float) -> None:
+        prompt_id = data.get("prompt_id") or ""
+        a_persons = claude.sent_by_a_person(data["transcript_path"], prompt_id)
         with opened(home) as conn, transaction(conn):
-            turn = conversation.turn(conn, data["session_id"], data.get("prompt_id"))
+            turn = conversation.turn(conn, data["session_id"], prompt_id)
             if turn is not None:
                 conversation.end_turn(conn, turn["id"], outcome, now, home.config(env).delay)
+                if turn["begun_by"] == conversation.PERSON and a_persons is False:
+                    conversation.began_with(conn, turn["id"], conversation.EVENT)
         if turn is not None and turn["begun_by"] == conversation.OWN_TIME:
             own_time.remember(agents.load(home, turn["agent"]), data.get("last_assistant_message") or "")
     return ends

@@ -184,6 +184,10 @@ def rests_until(conn: sqlite3.Connection, agent: str, delay) -> float:
     return last + delay(failed) if failed else 0.0
 
 
+def began_with(conn: sqlite3.Connection, turn_id: int, begun_by: str) -> None:
+    conn.execute("UPDATE turns SET begun_by=? WHERE id=?", (begun_by, turn_id))
+
+
 def end_turn(conn: sqlite3.Connection, turn_id: int, outcome: str, now: float, hold) -> None:
     """Can come more than once for a turn: a hook may keep one going after it first stopped."""
     conn.execute("UPDATE turns SET ended_at=?, outcome=? WHERE id=?", (now, outcome, turn_id))
@@ -200,10 +204,6 @@ def _open_turns(conn: sqlite3.Connection, session_id: str) -> list:
 def _interrupt(conn: sqlite3.Connection, session_id: str, now: float, hold) -> None:
     for row in _open_turns(conn, session_id):
         end_turn(conn, row["id"], INTERRUPTED, now, hold)
-
-
-def latest_turn(conn: sqlite3.Connection, session_id: str) -> Optional[sqlite3.Row]:
-    return conn.execute("SELECT * FROM turns WHERE session_id=? ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
 
 
 def latest_turn_begun_by(conn: sqlite3.Connection, agent: str, begun_by: str) -> Optional[sqlite3.Row]:

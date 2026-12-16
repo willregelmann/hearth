@@ -33,7 +33,9 @@ def is_signal(prompt: str) -> bool:
 
 
 def came_from(prompt: str) -> str:
-    """Who began a turn with this prompt. Claude Code wraps each of its own events in one of these tags."""
+    """Who seems to have begun a turn with this prompt. Claude Code wraps most of its own events in one of these
+    tags. What has neither counts as a person's until the turn ends, because only then does Claude Code say who
+    sent it, and turning a person away would lose what they wrote."""
     return conversation.EVENT if prompt.startswith(("<task-notification>", "<cross-session-message ")) else conversation.PERSON
 
 
