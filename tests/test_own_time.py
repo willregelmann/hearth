@@ -41,13 +41,14 @@ def test_a_conversation_in_use_is_not_given_time(home, root, fake):
 
 
 def test_time_is_given_only_between_the_manifests_hours(home, root, fake):
-    def hours(*offsets) -> list:
-        return [f'between = {[time.strftime("%H:%M", time.localtime(time.time() + h * 3600)) for h in offsets]}']
-    manifest = register(home, root, "ash", *OFTEN, *hours(2, 4)).manifest
+    def hours(*offsets) -> str:
+        return f'between = {[time.strftime("%H:%M", time.localtime(time.time() + h * 3600)) for h in offsets]}'
+    closed = hours(2, 4)
+    manifest = register(home, root, "ash", *OFTEN, closed).manifest
     agent(home, "ash")
     quiet(2.5)
     assert own_turns(home) == []
-    manifest.write_text(manifest.read_text().replace(*[h[0] for h in (hours(2, 4), hours(-2, 2))]))
+    manifest.write_text(manifest.read_text().replace(closed, hours(-2, 2)))
     wait_until(lambda: own_turns(home), "time of its own")
 
 
