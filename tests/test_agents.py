@@ -1,6 +1,7 @@
 """An agent is its manifest, and every process run for it is that agent's and no other's
 (docs/primitives/AGENT.md)."""
 import json
+import re
 
 import pytest
 
@@ -146,3 +147,11 @@ def test_an_agent_never_waits_for_a_person_to_allow_something(home, root, fake):
     agent(home, "wren")
     assert [s["options"]["--permission-mode"] for s in fake.starts] == ["auto", "dontAsk"]
     assert all(s["settings"]["permissions"]["denyInsteadOfPrompting"] is True for s in fake.starts)
+
+
+def test_auto_mode_is_told_that_the_wake_command_is_how_an_agent_waits(home, root, fake):
+    register(home, root)
+    agent(home, "ash")
+    [told] = re.findall(r"^  (.* wake) --in ", "\n".join(fake.starts[0]["contexts"]), re.M)
+    rules = fake.starts[0]["settings"]["autoMode"]["allow"]
+    assert rules[0] == "$defaults" and f"`{told}`" in rules[1]

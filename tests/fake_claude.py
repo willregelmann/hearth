@@ -115,7 +115,7 @@ class Session:
         answers = self.hooks("SessionStart", source=source)
         log("start", session=self.id, source=source, pid=os.getpid(), cwd=os.getcwd(), options=self.options,
             settings=self.settings, agent=self.env.get("HEARTH_AGENT"), config_dir=self.env.get("CLAUDE_CONFIG_DIR"),
-            uid=os.getuid(), foo=self.env.get("FOO"), contexts=contexts(answers))
+            main=self.env.get("AGENT_MAIN_SESSION"), uid=os.getuid(), foo=self.env.get("FOO"), contexts=contexts(answers))
 
     def monitors(self) -> None:
         for directory in self.options["--plugin-dir"]:
