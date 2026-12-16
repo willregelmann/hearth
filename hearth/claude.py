@@ -84,22 +84,46 @@ class Claude:
 
     # Sessions ------------------------------------------------------------------------------------
 
+    def has_transcript(self, session_id: str) -> bool:
+        """Whether Claude Code has the conversation. It keeps each in the folder it began in, and after the
+        working directory changes it can name another, so this goes by the id alone."""
+        return any((self.agent.config_dir / "projects").glob(f"*/{session_id}.jsonl"))
+
+    def session_id(self, job: str) -> str:
+        found = next((r.get("sessionId") for r in self._list("agents", "--json", "--all") if r.get("id") == job), None)
+        if not isinstance(found, str):
+            raise ClaudeError(f"claude agents does not list the session {job} it started")
+        return found
+
     def job_ids(self, session_id: str) -> list:
         """The ids ``claude attach``, ``stop`` and ``rm`` know a background session by."""
         return [r["id"] for r in self._list("agents", "--json", "--all")
                 if r.get("sessionId") == session_id and isinstance(r.get("id"), str)]
 
-    def start(self, options: list, session_id: Optional[str]) -> Optional[str]:
+    def start(self, options: list, session_id: Optional[str]) -> str:
         """Start a background session with no prompt, so that no turn runs: a new conversation, or the one
         with this id. Options are not remembered from its last run, so they are always given. Returns the
-        job's id, when Claude Code says it."""
+        job's id."""
         resume = ["--resume", session_id] if session_id else []
         done = self._run("--bg", *resume, "--name", self.agent.name, *options, timeout=120)
+        self._check(done, "--bg")
+        job = _JOB.search(done.stdout)
+        if job is None:
+            raise ClaudeError("claude --bg did not say which session it started")
+        return job.group(1)
+
+    def stop(self, job: str) -> None:
+        self._run("stop", job)
+
+    def start_again(self, job: str) -> None:
+        """Start a session that has just been stopped, as the same session and from the same settings file.
+        Not for one stopped earlier: if its transcript has gone since, Claude Code begins it anew."""
+        self._check(self._run("respawn", job, timeout=120), "respawn")
+
+    def _check(self, done: subprocess.CompletedProcess, what: str) -> None:
         if done.returncode != 0:
             said = (done.stderr.strip() or done.stdout.strip()).splitlines()
-            raise ClaudeError(said[-1] if said else f"claude --bg exited {done.returncode}")
-        job = _JOB.search(done.stdout)
-        return job.group(1) if job else None
+            raise ClaudeError(said[-1] if said else f"claude {what} exited {done.returncode}")
 
     def clear(self, session_id: str) -> None:
         """Take the session's job away, running or not. Its conversation stays. Claude Code starts a copy
@@ -107,10 +131,9 @@ class Claude:
         for job in self.job_ids(session_id):
             self.discard(job)
 
-    def discard(self, job: Optional[str]) -> None:
-        if job:
-            self._run("stop", job)
-            self._run("rm", job)
+    def discard(self, job: str) -> None:
+        self.stop(job)
+        self._run("rm", job)
 
     def attach(self, job: str) -> None:
         os.execvpe(self.program, [self.program, "attach", job], self.env)
@@ -120,11 +143,11 @@ class Claude:
 
     # Options -------------------------------------------------------------------------------------
 
-    def options(self, *, main: bool) -> list:
+    def options(self, *, main: bool, session_id: Optional[str] = None) -> list:
         """The options every session of the agent is started with. The manifest's own arguments come first:
         one of them may take any number of values."""
         agent = self.agent
-        args = [*agent.claude_args, "--settings", str(self._write_settings(main)),
+        args = [*agent.claude_args, "--settings", str(self.write_settings(main=main, session_id=session_id)),
                 "--permission-mode", agent.permission_mode]
         if agent.model:
             args += ["--model", agent.model]
@@ -132,8 +155,8 @@ class Claude:
             args += ["--plugin-dir", str(directory)]
         return args
 
-    def _write_settings(self, main: bool) -> Path:
-        settings = self.settings(main=main)
+    def write_settings(self, *, main: bool, session_id: Optional[str] = None) -> Path:
+        settings = self.settings(main=main, session_id=session_id)
         self._check_scrub(settings["env"])
         path = self.agent.manifest.parent / ("main.settings.json" if main else "beside.settings.json")
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".settings-")
@@ -142,14 +165,18 @@ class Claude:
         os.replace(tmp, path)
         return path
 
-    def settings(self, *, main: bool) -> dict:
-        """What every session of the agent is configured with, and the one place that says which is its main
-        one. The environment is repeated here because a background session does not inherit the caller's."""
+    def settings(self, *, main: bool, session_id: Optional[str] = None) -> dict:
+        """What every session of the agent is configured with, and where the main one is told its own id, once
+        it has one. The environment is repeated here because a background session does not inherit the
+        caller's."""
         declared = {p.id for p in self.agent.plugins if p.id}
         return {
             "enabledPlugins": {p["id"]: p["id"] in declared for p in self.installed_plugins()},
             "env": {**self.agent.identity(self.home), **telemetry.identity(self.env, self.agent.name),
-                    **({"AGENT_MAIN_SESSION": "1"} if main else {})},
+                    # Under memory pressure Claude Code would end the plugin's monitor in an idle session.
+                    "CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP": "1",
+                    # The id rather than a flag: the programs a session runs inherit this, other sessions included.
+                    **({"AGENT_MAIN_SESSION": session_id} if session_id else {})},
             "cleanupPeriodDays": KEEP_TRANSCRIPTS_DAYS,
             "worktree": {"bgIsolation": "none"},
             "autoMode": {"allow": ["$defaults", WAKES.format(command=command(sys.executable))]},

@@ -23,6 +23,10 @@ Measured with Claude Code 2.1.348 on macOS:
 * `claude respawn` runs the session's first prompt again when its transcript is gone, which is an empty conversation in the place of the old one. Resuming a conversation whose job is still listed starts a copy beside it.
 * A monitor's line that arrives during a turn joins that turn, under the same prompt id. Text a prompt hook adds reaches the model in both cases. A prompt hook can refuse a monitor's prompt, and then no turn runs.
 * Monitors don't start in non-interactive runs.
+* A monitor can end while its session goes on: the agent can stop its background tasks, the process can die, and Claude Code ends background shells in an idle session under memory pressure.
+* Claude Code chooses the id of a new background session and ignores one it is given. `claude respawn` of a session that has had no turn keeps its id and reads its settings file again.
+* A program run in a session inherits the session's environment, another Claude Code session included. A running session doesn't read its environment again, so after a person clears it, it has a new id and the old environment.
+* A conversation can be resumed from another folder than the one it began in. Its transcript stays where it was, though the session start hook names a path in the new folder.
 
 ## Considered Options
 
@@ -36,6 +40,9 @@ Chosen option: the second. The owner asked for the one conversation and for deli
 
 * **The main conversation is a background session of Claude Code's own.** Hearth doesn't hold it as a child process, so restarting Hearth doesn't touch it.
 * **`hearth keep` brings it back by resuming it, never by `respawn`**, after removing the old job. Before that it checks that there is something to resume. A conversation that has had a turn and has lost its transcript is reported, and only the owner can begin a new one.
+* **The main session is told its own id**, in `AGENT_MAIN_SESSION`. A flag would be inherited by any session opened from inside it. A new main session is therefore started twice: once to learn its id, and again, before any turn, to be told it. That is the one use of `respawn`.
+* **Being there means being reachable.** The monitor records its process with the session. When it is gone, the session is replaced by resuming the same conversation in a new one. So is a session that was cleared, to tell it its new id. Both wait until nothing has happened in the session for a while, because a restart drops whoever has it open and Claude Code doesn't say whether anyone has.
+* **A signal is also the test of a turn that has gone on for long.** It joins a turn that is under way and is a prompt of its own when the turn is over, so a turn whose end was never recorded is found out even when no hook ran.
 * **The monitor only signals, and the prompt hook shows.** The hook takes the wakes and adds them to the turn in one step, so what is recorded as shown is what was shown. The signal itself carries nothing, because Claude Code escapes what a monitor prints and a signal can arrive after the wake was already shown.
 * **A wake is done when the turn's Stop hook fires.** Any other end, including the session's death, leaves it owed.
 * **There is no socket and no server.** Hooks, monitors, the keeper and the command all work on one database, which is what makes a wake acceptable while nothing is running. A source raises a wake by running `hearth wake`.
@@ -49,6 +56,7 @@ The first option would have kept the separate runs, which can't be joined and ca
 
 * Good, because a person, a wake and the agent's own background work all meet in one conversation.
 * Good, because the open-session records, the deferral of wakes, and the mapping of names to sessions are no longer needed.
+* Bad, because a person who has the main conversation open and leaves it quiet can be dropped from it when it is replaced. They join it again with the same command.
 * Bad, because Hearth now depends on more of Claude Code: background sessions, monitors, and which hooks fire when. They are listed in [Claude Code](../interfaces/CLAUDE-CODE.md).
 * Bad, because one conversation grows without end and is compacted by Claude Code. What must survive a compaction has to be shown again at its start.
 

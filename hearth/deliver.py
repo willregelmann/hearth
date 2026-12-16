@@ -10,7 +10,7 @@ import time
 from typing import Callable, Mapping, Optional
 
 from hearth import conversation, proc, wake
-from hearth.db import opened
+from hearth.db import opened, transaction
 from hearth.home import Config, Home
 from hearth.said import said
 
@@ -30,15 +30,22 @@ def is_signal(prompt: str) -> bool:
     return prompt.startswith("<task-notification>") and SIGNAL in prompt
 
 
-def due_here(conn: sqlite3.Connection, agent: str, session_id: str, now: float) -> list:
+def due_here(conn: sqlite3.Connection, config: Config, agent: str, session_id: str, now: float) -> list:
     """The due wakes that are this session's to show: its own, and in the main conversation also those of
-    sessions that are not running."""
-    due = wake.due(conn, agent, now)
-    main = conversation.main(conn, agent) if due else None
-    if main is None or main["session_id"] != session_id:
+    sessions that are not running. None are while the agent rests after a failure."""
+    due = wake.due(conn, agent, now) if now >= conversation.rests_until(conn, agent, config.delay) else []
+    if not conversation.is_main(conn, agent, session_id):
         return [w for w in due if w["session_id"] == session_id]
     elsewhere = {r["session_id"] for r in conversation.running(conn, agent)} - {session_id}
     return [w for w in due if w["session_id"] not in elsewhere]
+
+
+def due_now(conn: sqlite3.Connection, config: Config, agent: str, session_id: str, now: float) -> frozenset:
+    """Everything the session is to be signalled for. A signal also settles whether a turn is still under
+    way: it joins one that is, and comes as a prompt of its own when the turn is over."""
+    unsure = conversation.may_be_over(conn, session_id, now - config.check_turn_s)
+    return frozenset(w["id"] for w in due_here(conn, config, agent, session_id, now)) | (
+        {"turn"} if unsure else frozenset())
 
 
 def stamp(t: float) -> str:
@@ -107,7 +114,10 @@ def watch(home: Home, config: Config, env: Mapping[str, str], emit: Callable[[st
                     return
                 look_at = now + GONE_EVERY_S
             here = conversation.in_process(conn, pid)
-            due = frozenset(w["id"] for w in due_here(conn, agent, here["session_id"], now)) if here else frozenset()
+            if here and here["monitor_pid"] != os.getpid():
+                with transaction(conn):
+                    conversation.monitored(conn, here["session_id"], os.getpid())
+            due = due_now(conn, config, agent, here["session_id"], now) if here else frozenset()
             if due and (due != signaled or now >= repeat_at):
                 repeat = FIRST_REPEAT_S if due != signaled else min(repeat * 2, LAST_REPEAT_S)
                 repeat_at = now + repeat

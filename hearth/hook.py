@@ -71,13 +71,12 @@ MONITOR = "Hearth: what is due in this conversation"
 
 
 def session_start(data: dict, env: Mapping[str, str], home: Home, now: float) -> Optional[dict]:
-    agent, session_id, is_main = env["HEARTH_AGENT"], data["session_id"], env.get("AGENT_MAIN_SESSION") == "1"
+    agent, session_id = env["HEARTH_AGENT"], data["session_id"]
     with opened(home) as conn:
         with transaction(conn):
             conversation.started(conn, session_id=session_id, agent=agent, pid=deliver.claude_pid(env),
-                                 transcript=data.get("transcript_path"), is_main=is_main, now=now,
-                                 hold=home.config(env).delay)
-        cli = _cli(env)
+                                 named_main=env.get("AGENT_MAIN_SESSION"), now=now, hold=home.config(env).delay)
+        cli, is_main = _cli(env), conversation.is_main(conn, agent, session_id)
         return _adds("SessionStart", f"{guidance(agent, is_main, cli)}\n\n{pending_wakes(conn, agent, session_id, cli, now)}")
 
 
@@ -90,20 +89,19 @@ def prompt(data: dict, env: Mapping[str, str], home: Home, now: float) -> Option
     """A prompt is about to start a turn, or to join the one under way. A signal brings what is due with it,
     and one that comes when nothing is due any more starts no turn."""
     agent, session_id, prompt_id = env["HEARTH_AGENT"], data["session_id"], data["prompt_id"]
+    config = home.config(env)
     with opened(home) as conn, transaction(conn):
-        turn = conversation.turn(conn, session_id, prompt_id)
+        conversation.close_others(conn, session_id, prompt_id, now, config.delay)
         text, wakes = None, []
         if deliver.is_signal(data.get("prompt", "")):
-            due = deliver.due_here(conn, agent, session_id, now)
+            due = deliver.due_here(conn, config, agent, session_id, now)
             if due:
                 text, wakes = deliver.compose(due, session_id, now)
-            elif turn is None:
+            elif conversation.turn(conn, session_id, prompt_id) is None:
                 return _refuses("Nothing is due any more.")
             else:
-                text = "Nothing is due any more."
-        turn_id = turn["id"] if turn else conversation.begin_turn(conn, agent, session_id, prompt_id, now,
-                                                                 home.config(env).delay)
-        wake.take(conn, wakes, turn_id, now)
+                text = "Nothing is due now. Hearth also signals to see whether a long turn is still under way."
+        wake.take(conn, wakes, conversation.begin_turn(conn, agent, session_id, prompt_id, now), now)
     return _adds("UserPromptSubmit", text) if text else None
 
 

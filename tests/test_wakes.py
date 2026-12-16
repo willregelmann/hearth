@@ -83,6 +83,48 @@ def test_a_wake_whose_turn_failed_stays_owed_and_is_tried_again_later(home, root
     assert again["t"] - first["t"] >= 1.0
 
 
+def test_a_turn_that_goes_on_after_it_stopped_owes_what_joins_it_until_it_stops_again(home, root, fake, keeper):
+    register(home, root)
+    keeper()
+    session = main_session(home)
+    fake.set("go-on")
+    fake.type(session, "work on this")
+    wait_until(lambda: status(home)["turns"] and status(home)["turns"][0]["outcome"] == "finished", "the first stop")
+    raise_wake(home, "also this")
+    wait_until(lambda: "also this" in fake.shown(), "the wake to join")
+    os.kill(fake.starts[0]["pid"], signal.SIGKILL)
+    fake.unset("go-on")
+    done(home, "also this")
+    assert fake.shown().count("also this") == 2
+
+
+def test_a_turn_whose_end_was_never_recorded_does_not_keep_its_wake_for_good(home, root, fake):
+    configure(home, fake, check_turn_s=0.5)
+    register(home, root)
+    agent(home, "ash")
+    fake.set("say-nothing")
+    raise_wake(home, "are you done?")
+    wait_until(lambda: fake.entries("turn-end"), "the turn to end")
+    assert wakes(home) == {"are you done?": "running"}
+    fake.unset("say-nothing")
+    done(home, "are you done?")
+
+
+def test_after_a_turn_fails_everything_that_is_due_waits_for_one_next_try(home, root, fake):
+    configure(home, fake, retry_s=3.0)
+    register(home, root)
+    agent(home, "ash")
+    fake.set("fail")
+    raise_wake(home, "first")
+    wait_until(lambda: fake.entries("turn-end"), "the failing turn")
+    fake.unset("fail")
+    raise_wake(home, "second")
+    quiet(1.0)
+    assert "failed" in status(home)["wakes"][1]["why"]
+    done(home, "first", "second")
+    assert len(fake.prompts()) == 2
+
+
 def test_a_wake_goes_to_the_session_it_is_for_while_that_runs_and_then_to_the_main_one(home, root, fake):
     register(home, root)
     agent(home, "ash")
@@ -156,6 +198,17 @@ def test_an_agent_cancels_only_its_own_wakes_and_says_why(home, root, fake):
     assert refused.returncode == 1 and "not wren's" in refused.stderr
     hearth(home, "wake", "cancel", "1", "--reason", "Ada answered", env={"HEARTH_AGENT": "ash"})
     assert "cancelled by ash: 'Ada answered'" in hearth(home, "wake", "list", "--all").stdout
+
+
+def test_an_agent_is_listed_only_its_own_wakes_each_note_marked_as_the_words_of_who_set_it(home, root):
+    register(home, root)
+    register(home, root, "wren")
+    raise_wake(home, "lunch?", env={"HEARTH_AGENT": "wren"})
+    hearth(home, "wake", "--agent", "wren", "--note", "for wren alone")
+    listed = hearth(home, "wake", "list", env={"HEARTH_AGENT": "ash"}).stdout
+    assert re.search(r'<said by="wren" id="[^"]+">lunch\?</said>', listed) and "for wren alone" not in listed
+    refused = hearth(home, "wake", "list", "--agent", "wren", env={"HEARTH_AGENT": "ash"}, check=False)
+    assert refused.returncode == 1 and "only its own" in refused.stderr
 
 
 def test_a_wake_that_cant_be_accepted_is_refused_with_the_reason(home, root):
