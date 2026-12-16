@@ -101,7 +101,7 @@ Every session starts by telling the agent what it may do without asking and what
 
 In auto mode, the `needs_a_yes` list is also given to the model that judges each action, as `autoMode.soft_deny`, beside Claude Code's own rules. This is a judgment and not a boundary: it reads what a command does, and can be wrong both ways. The `may` list is not given to it, so an agent will sometimes be refused something on that list. To loosen that, add a sentence to `autoMode.allow` after `"$defaults"`, in `settings.json` in the agent's configuration directory. An entry there overrides Claude Code's own soft blocks, so keep it narrow.
 
-At most `unasked_turns_a_day` turns a day begin without a person typing, whether from wakes, time of its own, background work or other sessions. Past that, wakes wait for the next day and what you type still works. A message Claude Code itself delivers from another session, or its notice that background work ended, is refused past the limit and not kept. Claude Code's own scheduling tools are switched off, because what they start can't be told from what you type.
+At most `unasked_turns_a_day` turns a day begin without a person typing, whether from wakes, time of its own, background work or other sessions. One that failed, as each does at your plan's limit, isn't counted. Past that, wakes wait for the next day and what you type still works. A message Claude Code itself delivers from another session, or its notice that background work ended, is refused past the limit and not kept. Claude Code's own scheduling tools are switched off, because what they start can't be told from what you type when it arrives.
 
 ## Time of its own
 

@@ -213,10 +213,11 @@ def latest_turn_begun_by(conn: sqlite3.Connection, agent: str, begun_by: str) ->
 
 
 def unasked_today(conn: sqlite3.Connection, agent: str, now: float) -> int:
-    """The turns that began today, by the machine's own day, without a person typing."""
+    """The turns that began today, by the machine's own day, without a person typing. One that failed is not
+    counted: the service refused it, and the agent got nothing from it."""
     midnight = time.mktime((*time.localtime(now)[:3], 0, 0, 0, 0, 0, -1))
-    return conn.execute("SELECT count(*) FROM turns WHERE agent=? AND started_at>=? AND begun_by<>?",
-                        (agent, midnight, PERSON)).fetchone()[0]
+    return conn.execute("SELECT count(*) FROM turns WHERE agent=? AND started_at>=? AND begun_by<>? AND outcome IS NOT ?",
+                        (agent, midnight, PERSON, FAILED)).fetchone()[0]
 
 
 def recent_turns(conn: sqlite3.Connection, agent: str, limit: int) -> list:

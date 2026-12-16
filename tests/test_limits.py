@@ -12,7 +12,7 @@ def test_past_the_daily_limit_only_a_person_begins_a_turn_and_wakes_stay_owed(ho
     agent(home, "ash")
     wait_until(lambda: wakes(home)["within the limit"] == "done", "the first wake")
     raise_wake(home, "past it")
-    fake.type(main_session(home), "<task-notification>\n<summary>Background work ended</summary>\n</task-notification>")
+    fake.send(main_session(home), "<task-notification>\n<summary>Background work ended</summary>\n</task-notification>")
     quiet(2.5)
     fake.type(main_session(home), "hello")
     wait_until(lambda: len(fake.entries("turn-end")) == 2, "the typed turn")
@@ -22,13 +22,33 @@ def test_past_the_daily_limit_only_a_person_begins_a_turn_and_wakes_stay_owed(ho
     wait_until(lambda: wakes(home)["past it"] == "done", "the owed wake")
 
 
+def test_a_turn_that_only_looks_typed_is_one_of_those_it_gets_in_a_day(home, root, fake):
+    register(home, root, "ash", "unasked_turns_a_day = 1")
+    agent(home, "ash")
+    fake.send(main_session(home), "Carry on from where you left off.")
+    wait_until(lambda: fake.entries("turn-end"), "the turn to end")
+    raise_wake(home, "past it")
+    quiet()
+    assert wakes(home)["past it"] == "pending" and "today" in status(home)["wakes"][0]["why"]
+
+
+def test_a_turn_that_failed_is_not_one_of_those_it_gets_in_a_day(home, root, fake):
+    register(home, root, "ash", "unasked_turns_a_day = 1")
+    agent(home, "ash")
+    fake.set("fail")
+    raise_wake(home, "answer me")
+    wait_until(lambda: len(fake.entries("turn-end")) == 2, "two failed turns")
+    fake.unset("fail")
+    wait_until(lambda: wakes(home)["answer me"] == "done", "a turn that finishes")
+
+
 def test_what_arrives_past_the_limit_still_joins_a_turn_a_person_began(home, root, fake):
     register(home, root, "ash", "unasked_turns_a_day = 0")
     agent(home, "ash")
     fake.set("hold")
     fake.type(main_session(home), "hello")
     wait_until(fake.prompts, "the typed turn")
-    fake.type(main_session(home), "<cross-session-message from=\"wren\">hi</cross-session-message>")
+    fake.send(main_session(home), "<cross-session-message from=\"wren\">hi</cross-session-message>")
     wait_until(lambda: len(fake.prompts()) == 2, "the message to join it")
     fake.unset("hold")
 

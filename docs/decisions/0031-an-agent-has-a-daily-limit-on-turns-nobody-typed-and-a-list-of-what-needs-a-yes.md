@@ -14,6 +14,8 @@ An agent acts unasked, and wakes, own time, background work and messages from ot
 
 * **Every turn no person typed counts, in all the agent's conversations.** Claude Code wraps its own events in tags a person's prompt doesn't have, and the prompt hook can refuse a turn before the model sees it. What joins a turn a person began isn't refused.
 * **Claude Code's own scheduling tools are switched off for agents.** What they start looks typed, and their jobs are lost when the session is. Wakes take their place.
+* **A turn that failed doesn't count.** Past a plan's limit every turn fails at once, and the day's turns would be gone before the plan's limit was lifted. What bounds failing turns is the [delay after each](../capabilities/DELIVER.md).
+* **What Claude Code begins by itself can look typed**, such as its own "continue" after a plan's limit. Claude Code says who sent a prompt only in the transcript, once the prompt's hook has run. So such a turn isn't refused, and is counted when it ends.
 * **A wake past the limit stays due**, and isn't signalled until the agent has turns again. The limit is a whole number in the manifest, with a default, because an agent with none could spend without end.
 * **What needs a yes goes to auto mode's judge as blocks that only the person's own words clear.** Permission rules can't express it: they match commands, not what a command is for.
 * **What the agent may do is only told to it.** An entry in the judge's allow list overrides Claude Code's own blocks, so "anything in its own repositories" would let through a force push. Decided by the owner's coordinating agent. The judge will therefore sometimes refuse something on that list.
