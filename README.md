@@ -63,7 +63,7 @@ An agent's plugins are exactly the ones its manifest declares, plus Hearth's own
 
 `config_dir` is the directory Claude Code uses. For every directory but Claude Code's default, Hearth sets `CLAUDE_CONFIG_DIR` in every process it starts for the agent; for the default it leaves that unset, because setting it makes Claude Code look for its sign-in elsewhere. An agent is refused when `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` is on for it: that hides `CLAUDE_CONFIG_DIR` from its plugins, which would then act as you.
 
-A main conversation never waits for you to allow something: what would have been asked is refused. Auto mode needs a model that supports it.
+A main conversation never waits for you to allow something: what would have been asked is refused. Auto mode needs a model that supports it. In the settings Hearth writes for its agents, auto mode is told that running `hearth wake` is how an agent waits; without that it refuses the command. In any other mode that would ask first, give the agent a rule of your own for it.
 
 All of a home's agents run as you. They are told apart by configuration and not by a boundary of the operating system: one can read another's files and credentials. If you need that boundary, give each its own user, as [deploy/](deploy/README.md) describes.
 
@@ -89,6 +89,8 @@ When a wake is due, it starts a turn in the conversation it is for, or joins the
 ## The plugin
 
 Hearth's plugin ships inside the package and is loaded into every session Hearth starts. It tells the agent who it is, how to wait and which wakes it has pending, it records how turns end, and its monitor signals the session when something is due. `/hearth:wake`, `/hearth:status` and `/hearth:agents` run the `hearth` command.
+
+Any plugin can tell an agent's main conversation from its others: only the main one has `AGENT_MAIN_SESSION=1` in its environment.
 
 What Hearth passes on from someone is marked as theirs: `<said by="NAME" id="ID">words</said>`, or `<said self id="ID">words</said>` for what the agent wrote itself.
 

@@ -100,7 +100,7 @@ def test_a_session_beside_the_main_one_runs_in_the_callers_folder_and_never_beco
     agent(home, "ash")
     (root / "elsewhere").mkdir()
     beside = subprocess.Popen([sys.executable, "-c", "from hearth.cli import join; join()", "ash", "--here"],
-                              cwd=root / "elsewhere", env={**os.environ, "HEARTH_HOME": str(home.root)},
+                              cwd=root / "elsewhere", env={**os.environ, "HEARTH_HOME": str(home.root), "AGENT_MAIN_SESSION": "1"},
                               start_new_session=True)
     try:
         main, here = wait_until(lambda: fake.starts if len(fake.starts) == 2 else None, "both sessions")
@@ -108,6 +108,7 @@ def test_a_session_beside_the_main_one_runs_in_the_callers_folder_and_never_beco
         for same in ("agent", "config_dir", "foo"):
             assert here[same] == main[same]
         assert here["options"]["--model"] == "haiku" and here["options"]["--plugin-dir"] == main["options"]["--plugin-dir"]
+        assert (main["main"], here["main"]) == ("1", None)
         report = status(home)
         assert report["main"]["session"] == main["session"]
         assert [b["session"] for b in report["beside"]] == [here["session"]]
