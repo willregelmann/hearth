@@ -3,19 +3,25 @@
 It does what Claude Code does that Hearth depends on, as observed with the real program: background
 sessions that outlive the command that started them and inherit nothing from it, the hooks and monitors of
 the plugin directories a session is given, prompts that start a turn or join the one under way, and the
-``agents``, ``attach``, ``stop``, ``rm``, ``auth`` and ``plugin`` subcommands.
+``agents``, ``attach``, ``stop``, ``rm``, ``respawn``, ``auth`` and ``plugin`` subcommands.
 
 What it does is steered from the directory named by FAKE_CLAUDE_DIR:
   hold           while this file exists, a turn goes on
   fail           while this file exists, turns end in an API error, the one it names if any
+  go-on          while this file exists, a turn that stopped goes on, as another plugin's hook can make it
+  say-nothing    while this file exists, the hooks that say a turn ended don't run
+  deaf           while this file exists, background work, monitors included, is ended
   signed-out     while this file exists, nobody is signed in
   expires        when the sign-in runs out
   untrusted      while this file exists, background sessions are refused
   stillborn      while this file exists, a background session dies before it starts
+  sent/<id>      a prompt that session gets from something other than a person, with nothing to show it
   typed/<id>     a prompt a person types in that session; /clear and /compact do what they do
-  transcripts/   one file for each conversation that has had a turn
   jobs/          the background sessions it lists
   log.jsonl      what happened, one event a line
+
+A conversation that has had a turn has a transcript in the configuration directory, in a folder named after
+the working directory it began in.
 """
 import json
 import os
@@ -93,6 +99,8 @@ class Session:
         self.env = {**os.environ, **self.settings.get("env", {}), "CLAUDE_PID": str(os.getpid())}
         self.events: queue.Queue = queue.Queue()
         self.stopping = False
+        self.began_in = next((p.parent for p in transcripts(self.id)), None)
+        self.monitors_running: list = []
 
     def hooks(self, event: str, **data) -> list:
         answers = []
@@ -111,20 +119,25 @@ class Session:
 
     @property
     def transcript(self) -> Path:
-        return CTRL / "transcripts" / f"{self.id}.jsonl"
+        return (self.began_in or folder()) / f"{self.id}.jsonl"
 
     def start(self, source: str) -> None:
+        # Where it would begin now, whatever folder it began in: that is what Claude Code says at this point.
+        began_in, self.began_in = self.began_in, None
         answers = self.hooks("SessionStart", source=source)
         log("start", job=self.job, session=self.id, source=source, pid=os.getpid(), cwd=os.getcwd(), options=self.options,
             settings=self.settings, agent=self.env.get("HEARTH_AGENT"), config_dir=self.env.get("CLAUDE_CONFIG_DIR"),
-            main=self.env.get("AGENT_MAIN_SESSION"), uid=os.getuid(), foo=self.env.get("FOO"), contexts=contexts(answers))
+            main=self.env.get("AGENT_MAIN_SESSION"), to_learn_its_id=bool(self.job) and source == "startup" and
+            "AGENT_MAIN_SESSION" not in self.env, uid=os.getuid(), foo=self.env.get("FOO"), contexts=contexts(answers))
+        self.began_in = began_in
 
     def monitors(self) -> None:
         for directory in self.options["--plugin-dir"]:
             path = Path(directory) / "monitors" / "monitors.json"
             for monitor in json.loads(path.read_text()) if path.exists() else []:
                 proc = subprocess.Popen(monitor["command"], shell=True, stdout=subprocess.PIPE, text=True,
-                                        env={**self.env, "CLAUDE_CODE_SESSION_ID": self.id})
+                                        env={**self.env, "CLAUDE_CODE_SESSION_ID": self.id}, start_new_session=True)
+                self.monitors_running.append(proc)
                 threading.Thread(target=self._follow, args=(proc, monitor["description"]), daemon=True).start()
 
     def _follow(self, proc, description: str) -> None:
@@ -132,14 +145,21 @@ class Session:
             self.events.put(f"<task-notification>\n<summary>Monitor event: \"{description}\"</summary>\n"
                             f"<event>{line.rstrip()}</event>\n</task-notification>")
 
+    def end_background_work(self) -> None:
+        while self.monitors_running:
+            os.killpg(self.monitors_running.pop().pid, signal.SIGKILL)
+
     def waiting(self):
-        typed = CTRL / "typed" / self.id
-        if typed.exists():
-            text = typed.read_text()
-            typed.unlink()
-            return text
+        if there("deaf"):
+            self.end_background_work()
+        for how, origin in (("typed", {"kind": "human"}), ("sent", None)):
+            given = CTRL / how / self.id
+            if given.exists():
+                text = given.read_text()
+                given.unlink()
+                return text, origin
         try:
-            return self.events.get_nowait()
+            return self.events.get_nowait(), {"kind": "task-notification"}
         except queue.Empty:
             return None
 
@@ -150,29 +170,41 @@ class Session:
             contexts=contexts(answers))
         return refusal is None
 
-    def turn(self, prompt: str) -> None:
+    def turn(self, prompt: str, origin: dict) -> None:
         prompt_id = str(uuid.uuid4())
         if not self.submit(prompt, prompt_id, False):
             return
-        self.transcript.parent.mkdir(exist_ok=True)
+        self.transcript.parent.mkdir(parents=True, exist_ok=True)
         with open(self.transcript, "a") as f:
-            f.write(json.dumps({"prompt": prompt}) + "\n")
-        while there("hold") and not self.stopping:
+            f.write(json.dumps({"type": "user", "promptId": prompt_id, "message": prompt, "origin": origin}) + "\n")
+        self.began_in = self.transcript.parent
+        self.go_on_while("hold", prompt_id)
+        while not self.stopping:
+            self.stop_turn(prompt_id)
+            if not there("go-on"):
+                return
+            self.go_on_while("go-on", prompt_id)
+
+    def go_on_while(self, name: str, prompt_id: str) -> None:
+        while there(name) and not self.stopping:
             more = self.waiting()
             if more:
-                self.submit(more, prompt_id, True)
+                self.submit(more[0], prompt_id, True)
             time.sleep(0.02)
-        if self.stopping:
-            return
+
+    def stop_turn(self, prompt_id: str) -> None:
         failed = there("fail")
-        self.hooks("StopFailure" if failed else "Stop", prompt_id=prompt_id, last_assistant_message="SECRET-REPLY-TEXT",
-                   **({"error": (CTRL / "fail").read_text() or "server_error"} if failed else {}))
+        error = (CTRL / "fail").read_text() or "server_error" if failed else None
+        if not there("say-nothing"):
+            self.hooks("StopFailure" if failed else "Stop", prompt_id=prompt_id,
+                       **({"error": error, "last_assistant_message": f"API Error: {error}"} if failed else
+                          {"last_assistant_message": "SECRET-REPLY-TEXT"}))
         log("turn-end", session=self.id, prompt_id=prompt_id, failed=failed)
 
     def clear(self) -> None:
         self.hooks("SessionEnd", reason="clear")
         time.sleep(0.6)      # the other plugins' hooks, between one session and the next
-        self.id = str(uuid.uuid4())
+        self.id, self.began_in = str(uuid.uuid4()), None
         if self.job:
             write_job(self.job, sessionId=self.id)
         self.start("clear")
@@ -182,14 +214,15 @@ class Session:
         self.start(source)
         self.monitors()
         while not self.stopping:
-            prompt = self.waiting()
+            prompt, origin = self.waiting() or (None, None)
             if prompt == "/clear":
                 self.clear()
             elif prompt == "/compact":
                 self.start("compact")
             elif prompt:
-                self.turn(prompt)
+                self.turn(prompt, origin)
             time.sleep(0.02)
+        self.end_background_work()
         self.hooks("SessionEnd", reason="other")
         log("end", session=self.id)
 
@@ -197,6 +230,15 @@ class Session:
 def contexts(answers: list) -> list:
     return [a["hookSpecificOutput"]["additionalContext"] for a in answers
             if "additionalContext" in a.get("hookSpecificOutput", {})]
+
+
+def folder() -> Path:
+    config = Path(os.environ.get("CLAUDE_CONFIG_DIR", str(CTRL / "config")))
+    return config / "projects" / os.getcwd().replace("/", "-")
+
+
+def transcripts(session: str) -> list:
+    return list(folder().parent.glob(f"*/{session}.jsonl"))
 
 
 def job_of(job: str) -> dict:
@@ -230,19 +272,25 @@ def background(options: dict) -> int:
     listed = [p.name for p in (CTRL / "jobs").glob("[!.]*")] if there("jobs") else []
     session = str(uuid.uuid4()) if not resume or any(job_of(j)["sessionId"] == resume for j in listed) else resume
     job = session[:8]
-    write_job(job, sessionId=session, name=options.get("--name"), pid=None, state="failed")
-    if not there("stillborn") and (not resume or (CTRL / "transcripts" / f"{resume}.jsonl").exists()):
-        # Twice removed, as the real one is: a session is no child of the command that started it.
-        if os.fork() == 0:
-            os.setsid()
-            log("starting", job=job, options=options, cwd=os.getcwd())
-            subprocess.Popen([sys.executable, __file__, "__session", job, json.dumps(options)],
-                             env={k: v for k, v in os.environ.items() if k in INHERITED}, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            os._exit(0)
-        os.wait()
+    write_job(job, sessionId=session, name=options.get("--name"), pid=None, state="failed", options=options)
+    if not resume or transcripts(resume):
+        spawn(job)
     print(f"backgrounded · {job} · {options.get('--name')} (idle — send a prompt to start)")
     return 0
+
+
+def spawn(job: str) -> None:
+    # Twice removed, as the real one is: a session is no child of the command that started it.
+    if there("stillborn"):
+        return
+    if os.fork() == 0:
+        os.setsid()
+        log("starting", job=job, options=job_of(job)["options"], cwd=os.getcwd())
+        subprocess.Popen([sys.executable, __file__, "__session", job],
+                         env={k: v for k, v in os.environ.items() if k in INHERITED}, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        os._exit(0)
+    os.wait()
 
 
 def parse(argv: list) -> dict:
@@ -278,12 +326,19 @@ def main(argv: list) -> int:
         if alive(pid):
             os.kill(pid, signal.SIGTERM)
         return 0
+    if argv[:1] == ["respawn"]:
+        if alive(job_of(argv[1])["pid"]):
+            print(f"session {argv[1]} is running", file=sys.stderr)
+            return 1
+        spawn(argv[1])
+        print(f"restarted {argv[1]}")
+        return 0
     if argv[:1] == ["rm"]:
         (CTRL / "jobs" / argv[1]).unlink()
         return 0
     if argv[:1] == ["__session"]:
         write_job(argv[1], pid=os.getpid(), state="working")
-        options = json.loads(argv[2])
+        options = job_of(argv[1])["options"]
         Session(options, argv[1]).run("resume" if "--resume" in options else "startup")
         return 0
     if "--bg" in argv:

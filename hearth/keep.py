@@ -58,33 +58,60 @@ class Keeper:
     def bring_up(self, agent: agents.Agent) -> str:
         """The id of the main conversation's session, started or brought back if it isn't running. Raises
         NotKept, and never starts an empty conversation in the place of one that has been going."""
+        with self._alone_with(agent) as conn:
+            return self._bring_up(conn, agent)
+
+    def put_down(self, agent: agents.Agent) -> None:
+        """Stop the main session. Its conversation stays."""
+        with self._alone_with(agent) as conn:
+            self._put_down(conn, agent)
+            with transaction(conn):
+                conversation.note_settled(conn, agent.name)
+
+    def restart(self, agent: agents.Agent, *, anew: bool = False) -> str:
+        """Stop the main session, and start the same conversation or a new one. Nobody else can start one in
+        between."""
+        with self._alone_with(agent) as conn:
+            self._put_down(conn, agent)
+            with transaction(conn):
+                conversation.note_settled(conn, agent.name)
+                if anew:
+                    conversation.begin_anew(conn, agent.name)
+            return self._bring_up(conn, agent)
+
+    @contextmanager
+    def _alone_with(self, agent: agents.Agent):
+        """The store, while nobody else starts or stops the agent's main session."""
         with _only_one(agent.manifest.parent / "main.lock", wait=True), opened(self.home) as conn:
-            main = conversation.main(conn, agent.name)
-            session_id = main["session_id"] if main else None
-            if conversation.has_process(conversation.session(conn, session_id)):
-                return session_id
-            with transaction(conn):
-                conversation.settle_gone(conn, agent.name, self.clock(), self.config.delay)
-                conversation.trying(conn, agent.name, self.clock(), self.config.delay)
-            try:
-                came_up = self._start(conn, agent, session_id)
-                problem = None
-            except (ClaudeError, NotKept, OSError) as exc:
-                problem = str(exc)
-            with transaction(conn):
-                conversation.note_problem(conn, agent.name, problem)
-            self.telemetry.started(agent.name, problem is None)
-            if problem:
-                raise NotKept(problem)
-            return came_up
+            yield conn
+
+    def _bring_up(self, conn, agent: agents.Agent) -> str:
+        main = conversation.main(conn, agent.name)
+        session_id = main["session_id"] if main else None
+        if conversation.has_process(conversation.session(conn, session_id)):
+            return session_id
+        with transaction(conn):
+            conversation.settle_gone(conn, agent.name, self.clock(), self.config.delay)
+            conversation.trying(conn, agent.name, self.clock(), self.config.delay)
+        try:
+            came_up = self._start(conn, agent, session_id)
+            problem = None
+        except (ClaudeError, NotKept, OSError) as exc:
+            problem = str(exc)
+        with transaction(conn):
+            conversation.note_problem(conn, agent.name, problem)
+        self.telemetry.started(agent.name, problem is None)
+        if problem:
+            raise NotKept(problem)
+        return came_up
 
     def _start(self, conn, agent: agents.Agent, session_id) -> str:
         agent.prepare()
         claude = Claude(agent, self.home, self.config)
-        resume = session_id if self._has_begun(conn, agent, session_id) else None
+        resume = session_id if self._has_begun(conn, claude, session_id) else None
         if not claude.signed_in():
             raise NotKept(f"Claude Code is not signed in for {agent.name}. {how_to_open(agent)}, then use /login.")
-        options = claude.options(main=True)
+        options = claude.options(main=True, session_id=resume)
         if session_id:
             claude.clear(session_id)
         since = self.clock()
@@ -93,46 +120,64 @@ class Keeper:
         except ClaudeError as exc:
             raise NotKept(f"Claude Code would not start the session: {exc} (to open it as this agent: "
                           f"{how_to_open(agent)})") from exc
-        deadline = time.monotonic() + self.config.start_timeout_s
+        came_up = self._wait_for(conn, claude, job, since)
+        if not resume:
+            self._name(conn, claude, job, came_up)
+        return came_up
+
+    def _name(self, conn, claude: Claude, job: str, session_id: str) -> None:
+        """Make a new session the main one. Claude Code chooses its id, so it can be told that id only by
+        starting it again. It becomes the main one once it has stopped: what is due would begin a turn in it."""
+        claude.stop(job)
+        self._wait_until_gone(conn, claude.agent, session_id)
+        with transaction(conn):
+            conversation.set_main(conn, claude.agent.name, session_id)
+        claude.write_settings(main=True, session_id=session_id)
+        since = self.clock()
+        claude.start_again(job)
+        self._wait_for(conn, claude, job, since)
+
+    def _wait_for(self, conn, claude: Claude, job: str, since: float) -> str:
+        """The id of the session, once it has itself reported in."""
+        session_id, deadline = claude.session_id(job), time.monotonic() + self.config.start_timeout_s
         while time.monotonic() < deadline:
-            main = conversation.main(conn, agent.name)
-            row = conversation.session(conn, main["session_id"])
-            if row is not None and row["started_at"] >= since and conversation.is_running(row):
-                return row["session_id"]
+            row = conversation.session(conn, session_id)
+            if row is not None and row["started_at"] >= since:
+                if conversation.is_running(row):
+                    return session_id
+                if not conversation.has_process(row):
+                    raise NotKept("the session started, and stopped again at once")
             time.sleep(0.1)
         claude.discard(job)
         raise NotKept(f"Claude Code took the session, but it did not start in {self.config.start_timeout_s:g}s")
 
-    def _has_begun(self, conn, agent: agents.Agent, session_id) -> bool:
+    def _has_begun(self, conn, claude: Claude, session_id) -> bool:
         """Whether there is a conversation to go back to. A session that never had a turn left none."""
         if session_id is None:
             return False
-        row = conversation.session(conn, session_id)
-        if row is not None and row["transcript"] and Path(row["transcript"]).exists():
+        if claude.has_transcript(session_id):
             return True
         if conversation.has_had_a_turn(conn, session_id):
-            raise NotKept(f"the main conversation {session_id} can't be brought back: its transcript "
-                          f"{row['transcript'] if row else ''} is gone. Put it back, or begin a new main conversation "
-                          f"with: agent {agent.name} --new")
+            raise NotKept(f"the main conversation {session_id} can't be brought back: its transcript is gone from "
+                          f"{claude.agent.config_dir / 'projects'}. Put it back, or begin a new main conversation with: "
+                          f"agent {claude.agent.name} --new")
         return False
 
-    def put_down(self, agent: agents.Agent) -> None:
-        """Stop the main session. Its conversation stays."""
-        with _only_one(agent.manifest.parent / "main.lock", wait=True), opened(self.home) as conn:
-            main = conversation.main(conn, agent.name)
-            if main is None or main["session_id"] is None:
-                return
-            Claude(agent, self.home, self.config).clear(main["session_id"])
-            row = conversation.session(conn, main["session_id"])
-            deadline = time.monotonic() + self.config.start_timeout_s
-            while conversation.has_process(row):
-                if time.monotonic() > deadline:
-                    raise NotKept(f"{agent.name}'s main session (process {row['pid']}) was told to stop and has not")
-                time.sleep(0.1)
-            with transaction(conn):
-                if row is not None:
-                    conversation.ended(conn, row["session_id"], row["pid"], self.clock(), self.config.delay)
-                conversation.note_settled(conn, agent.name)
+    def _put_down(self, conn, agent: agents.Agent) -> None:
+        main = conversation.main(conn, agent.name)
+        if main is None or main["session_id"] is None:
+            return
+        Claude(agent, self.home, self.config).clear(main["session_id"])
+        self._wait_until_gone(conn, agent, main["session_id"])
+
+    def _wait_until_gone(self, conn, agent: agents.Agent, session_id: str) -> None:
+        row, deadline = conversation.session(conn, session_id), time.monotonic() + self.config.start_timeout_s
+        while conversation.has_process(row):
+            if time.monotonic() > deadline:
+                raise NotKept(f"{agent.name}'s main session (process {row['pid']}) was told to stop and has not")
+            time.sleep(0.1)
+        with transaction(conn):
+            conversation.settle_gone(conn, agent.name, self.clock(), self.config.delay)
 
     def tend(self, name: str) -> None:
         """One look at one agent."""
@@ -141,17 +186,37 @@ class Keeper:
                 conversation.settle_gone(conn, name, self.clock(), self.config.delay)
             main = conversation.main(conn, name)
             row = conversation.session(conn, main["session_id"]) if main else None
-            if conversation.has_process(row):
-                if main["tries"] and self.clock() - row["started_at"] >= self.config.settled_s:
+            runs = conversation.has_process(row)
+            if runs and not self._is_to_be_replaced(conn, row):
+                if main["tries"] and not conversation.lacks(row) and self.clock() - row["started_at"] >= self.config.settled_s:
                     with transaction(conn):
                         conversation.note_settled(conn, name)
                 return
             if main and (main["retry_at"] or 0) > self.clock():
                 return
         try:
-            log.info("agent %s: its main conversation is running (%s)", name, self.bring_up(self._load(name)))
+            agent = self._load(name)
+            session_id = self._replace(agent) if runs else self.bring_up(agent)
+            log.info("agent %s: its main conversation is running (%s)", name, session_id)
         except NotKept as exc:
             log.error("agent %s: its main conversation is not running: %s", name, exc)
+
+    def _is_to_be_replaced(self, conn, row) -> bool:
+        """Whether a running session needs a new start and can have it. That drops whoever has it open, and
+        nothing says whether anyone has, so it waits until nothing has happened there for a while."""
+        if not conversation.is_running(row) or not conversation.lacks(row):
+            return False
+        quiet = conversation.quiet_since(conn, row)
+        return quiet is not None and self.clock() - quiet >= self.config.quiet_s
+
+    def _replace(self, agent: agents.Agent) -> str:
+        with self._alone_with(agent) as conn:
+            main = conversation.main(conn, agent.name)
+            row = conversation.session(conn, main["session_id"]) if main else None
+            if self._is_to_be_replaced(conn, row):
+                log.info("agent %s: starting its main session again: %s", agent.name, conversation.lacks(row))
+                self._put_down(conn, agent)
+            return self._bring_up(conn, agent)
 
     def look_after(self, name: str) -> None:
         """One look at one agent, and at whether its owner has something to hear about it."""
@@ -233,7 +298,7 @@ class Keeper:
         now, names = self.clock(), agents.names(self.home)
         with opened(self.home) as conn:
             mains = {name: conversation.main(conn, name) for name in names}
-            return {"running": {name: int(bool(main) and conversation.has_process(
+            return {"running": {name: int(bool(main) and conversation.is_monitored(
                                     conversation.session(conn, main["session_id"]))) for name, main in mains.items()},
                     "waiting": {name: len(wake.due(conn, name, now)) for name in names}}
 

@@ -39,12 +39,19 @@ class FakeClaude:
         (self.dir / name).unlink(missing_ok=True)
 
     def type(self, session: str, text: str) -> None:
-        (self.dir / "typed").mkdir(exist_ok=True)
+        self._give("typed", session, text)
+
+    def send(self, session: str, text: str) -> None:
+        """A prompt that no person typed."""
+        self._give("sent", session, text)
+
+    def _give(self, how: str, session: str, text: str) -> None:
+        (self.dir / how).mkdir(exist_ok=True)
         (self.dir / f".{session}").write_text(text)
-        (self.dir / f".{session}").replace(self.dir / "typed" / session)
+        (self.dir / f".{session}").replace(self.dir / how / session)
 
     def transcript(self, session: str) -> Path:
-        return self.dir / "transcripts" / f"{session}.jsonl"
+        return next(self.dir.parent.glob(f"*/projects/*/{session}.jsonl"))
 
     def refuse_configure(self, *ids: str) -> None:
         (self.dir / "unconfigurable").write_text("\n".join(ids))
@@ -61,12 +68,13 @@ class FakeClaude:
 
     @property
     def starts(self) -> list:
-        return self.entries("start")
+        """Every start, but for the first of a new main session, which is only to learn its id."""
+        return [s for s in self.entries("start") if not s["to_learn_its_id"]]
 
     def settled(self) -> None:
         """Wait until every background session has run all its start hooks. Hearth counts one as running from
         the first of them."""
-        wait_until(lambda: len(self.entries("starting")) == len([s for s in self.starts if s["job"] and s["source"] in
+        wait_until(lambda: len(self.entries("starting")) == len([s for s in self.entries("start") if s["job"] and s["source"] in
                                                                  ("startup", "resume")]), "every session to have started")
 
     def prompts(self, session: str = None) -> list:
@@ -161,10 +169,10 @@ def register(home: Home, root: Path, name: str = "ash", *lines: str) -> agents.A
 
 
 def main_session(home: Home, name: str = "ash") -> str:
-    """The agent's main session, once it is running."""
+    """The agent's main session, once it is running and can be reached."""
     def running():
         main = status(home, name)["main"]
-        return main["session"] if main["running"] else None
+        return main["session"] if main["running"] and not main["lacks"] else None
     session = wait_until(running, f"{name}'s main session to be running")
     FakeClaude.running.settled()
     return session

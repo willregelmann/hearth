@@ -7,7 +7,7 @@ What the keeper exports through OpenTelemetry: traces, metrics and logs, to what
 | Signal | What it shows |
 |---|---|
 | A turn's span | One turn: its agent, [conversation](../primitives/CONVERSATION.md) and prompt, how it ended, and what began it, linked to the trace each [wake](../primitives/WAKE.md) was raised in when the raiser named one |
-| Agent measurements | Whether each main conversation is running, and tries at starting one, by outcome |
+| Agent measurements | Whether each main conversation is running and can be reached, and tries at starting one, by outcome |
 | Turn measurements | Turns by outcome and by what began them, and how long they took |
 | Wake measurements | Wakes that are due and not yet done, and how late each was shown |
 | Logs | The keeper's own log |

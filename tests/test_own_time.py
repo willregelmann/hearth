@@ -1,7 +1,7 @@
 """Time of an agent's own (docs/capabilities/GIVE-TIME.md)."""
 import time
 
-from conftest import SECRET_REPLY, agent, hearth, main_session, quiet, register, status, wait_until
+from conftest import SECRET_REPLY, agent, configure, hearth, main_session, quiet, register, status, wait_until
 
 OFTEN = ["[own_time]", 'every = "1s"', 'quiet = "0.5s"']
 
@@ -40,6 +40,16 @@ def test_a_conversation_in_use_is_not_given_time(home, root, fake):
     assert own_turns(home)[0]["started_at"] - ended >= 1.4
 
 
+def test_an_agent_whose_turns_fail_is_not_given_time_until_it_may_try_again(home, root, fake):
+    configure(home, fake, retry_s=4.0, retry_max_s=4.0)
+    register(home, root, "ash", *OFTEN)
+    fake.set("fail")
+    agent(home, "ash")
+    first, again = wait_until(lambda: own_turns(home) if len(own_turns(home)) == 2 else None, "time of its own, twice")
+    assert again["started_at"] - first["ended_at"] >= 4
+    assert SECRET_REPLY not in fake.shown()
+
+
 def test_time_is_given_only_between_the_manifests_hours(home, root, fake):
     def hours(*offsets) -> str:
         return f'between = {[time.strftime("%H:%M", time.localtime(time.time() + h * 3600)) for h in offsets]}'
@@ -52,7 +62,17 @@ def test_time_is_given_only_between_the_manifests_hours(home, root, fake):
     wait_until(lambda: own_turns(home), "time of its own")
 
 
-def test_time_missed_while_the_agent_was_down_is_not_made_up(home, root, fake):
+def test_an_agent_restarted_more_often_than_its_interval_still_gets_time(home, root, fake):
+    register(home, root, "ash", "[own_time]", 'every = "6s"', 'quiet = "0.1s"')
+    agent(home, "ash")
+    first = wait_until(lambda: own_turns(home), "time of its own")[0]["started_at"]
+    while time.time() - first < 5:
+        hearth(home, "agent", "reload", "ash")
+    again = wait_until(lambda: own_turns(home)[1:], "time of its own again")[0]["started_at"]
+    assert 6 <= again - first and again - fake.starts[-1]["t"] < 4
+
+
+def test_however_much_time_was_missed_while_the_agent_was_down_it_is_given_one(home, root, fake):
     register(home, root, "ash", "[own_time]", 'every = "2s"', 'quiet = "0.1s"')
     agent(home, "ash")
     wait_until(lambda: own_turns(home), "time of its own")
@@ -60,7 +80,7 @@ def test_time_missed_while_the_agent_was_down_is_not_made_up(home, root, fake):
     hearth(home, "agent", "remove", "ash")
     quiet(3)
     register(home, root, "ash", "[own_time]", 'every = "2s"', 'quiet = "0.1s"')
-    back = time.time()
     agent(home, "ash")
-    wait_until(lambda: len(own_turns(home)) == 2, "time of its own again")
-    assert own_turns(home)[1]["started_at"] - back >= 2
+    wait_until(lambda: len(own_turns(home)) == 3, "time of its own, twice more")
+    _, back, after = own_turns(home)
+    assert after["started_at"] - back["started_at"] >= 2

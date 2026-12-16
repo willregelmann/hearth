@@ -7,7 +7,7 @@ What Hearth reports about its [agents](../primitives/AGENT.md), to an operator o
 | Report | What it shows |
 |---|---|
 | Keeping | Whether anything is keeping the agents' main conversations running |
-| Main conversation | Per agent, which it is, whether it is running, and if not, why and when it is tried next |
+| Main conversation | Per agent, which it is, whether it is running and can be reached, and if not, why and when it is tried next |
 | Problems | Per agent, what is wrong, since when, and whether its owner could be [told](../capabilities/TELL.md) |
 | Beside it | Per agent, the other sessions that are running |
 | Plugins | Per agent, each declared plugin and whether it loads, with the reason when it does not |

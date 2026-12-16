@@ -32,7 +32,7 @@ An agent has a configuration directory of its own, so it has to be signed in onc
 - `agent ash` joins the agent's main conversation, starting it if it isn't running. Leaving doesn't stop it.
 - `agent ash --here` opens another session as the agent in the folder you are in, beside the main one.
 - `agent ash --new` begins a new main conversation.
-- `hearth keep` keeps every registered agent's main conversation running, and tries less and less often when one won't start. The conversations don't depend on it: they go on while it is stopped. [deploy/](deploy/README.md) has files for running it under launchd and systemd.
+- `hearth keep` keeps every registered agent's main conversation running, and tries less and less often when one won't start. It also starts a session again that nothing due can reach any more, or that you cleared, once nothing has happened in it for a while; if you had it open, join it again. The conversations don't depend on it: they go on while it is stopped. [deploy/](deploy/README.md) has files for running it under launchd and systemd.
 
 ### Setting up an agent with plugins, step by step
 
@@ -141,13 +141,13 @@ A wake is how something gets an agent's attention, now or later:
 ```
 hearth wake --agent ash --source ci --key run-4411 --note "the build went red"
 hearth wake --agent ash --in 30m --note "look at the build again"
-hearth wake list                # not yet done; --all for the rest
+hearth wake list                # not yet done; --all for the rest; an agent sees only its own
 hearth wake cancel 12 --reason 'the deploy was rolled back'
 ```
 
 It carries a source label, a key and a note, and no payload: the source's own tools show the agent what it is about. It is accepted whether or not anything is running, and it is written down before the command says so. A key already accepted from that source for that agent raises nothing again, so a source can retry safely.
 
-When a wake is due, it starts a turn in the conversation it is for, or joins the turn under way there. A wake an agent sets is for the conversation that set it, or for the main one if that is no longer running. It is done only when a turn that was shown it has finished. If the turn fails or the session dies, the wake is shown again later, and says that it may have been seen before.
+When a wake is due, it starts a turn in the conversation it is for, or joins the turn under way there. A wake an agent sets is for the conversation that set it, or for the main one if that is no longer running. It is done only when a turn that was shown it has finished. If the turn fails or the session dies, the wake is shown again later, and says that it may have been seen before. After a failed turn the agent is given no other until a while has passed, longer with each failure in a row.
 
 ## What an agent may do
 
@@ -155,11 +155,11 @@ Every session starts by telling the agent what it may do without asking and what
 
 In auto mode, the `needs_a_yes` list is also given to the model that judges each action, as `autoMode.soft_deny`, beside Claude Code's own rules. This is a judgment and not a boundary: it reads what a command does, and can be wrong both ways. The `may` list is not given to it, so an agent will sometimes be refused something on that list. To loosen that, add a sentence to `autoMode.allow` after `"$defaults"`, in `settings.json` in the agent's configuration directory. An entry there overrides Claude Code's own soft blocks, so keep it narrow.
 
-At most `unasked_turns_a_day` turns a day begin without a person typing, whether from wakes, time of its own, background work or other sessions. Past that, wakes wait for the next day and what you type still works. A message Claude Code itself delivers from another session, or its notice that background work ended, is refused past the limit and not kept. Claude Code's own scheduling tools are switched off, because what they start can't be told from what you type.
+At most `unasked_turns_a_day` turns a day begin without a person typing, whether from wakes, time of its own, background work or other sessions. One that failed, as each does at your plan's limit, isn't counted. Past that, wakes wait for the next day and what you type still works. A message Claude Code itself delivers from another session, or its notice that background work ended, is refused past the limit and not kept. Claude Code's own scheduling tools are switched off, because what they start can't be told from what you type when it arrives.
 
 ## Time of its own
 
-An agent whose manifest has an `[own_time]` table gets a turn in which nobody asked for anything, when its main conversation has been quiet. It is shown its page, what it said at the end of its last such turn, and what each command under `show` prints. It is told that doing nothing is a fine answer. Time missed while the machine was off is not made up.
+An agent whose manifest has an `[own_time]` table gets a turn in which nobody asked for anything, when its main conversation has been quiet. It is shown its page, what it said at the end of its last such turn, and what each command under `show` prints. It is told to choose one thing and spend the time on that, to write on its page what came of it, and that it can also leave it. The interval is counted from the last such turn, whatever was restarted since. However many it missed while the machine was off, it gets one when it is back.
 
 The commands run with `sh`, in the agent's working directory and with its environment, each for at most 15 seconds. Their output is shown unchanged. They share a few thousand characters, and of a longer output only the last whole lines are shown, with how many were left out, so have a command print the newest last.
 
@@ -167,13 +167,13 @@ The commands run with `sh`, in the agent's working directory and with its enviro
 
 Hearth's plugin ships inside the package and is loaded into every session Hearth starts. It tells the agent who it is, how to wait and which wakes it has pending, it records how turns end, and its monitor signals the session when something is due. `/hearth:wake`, `/hearth:status` and `/hearth:agents` run the `hearth` command.
 
-Any plugin can tell an agent's main conversation from its others: only the main one has `AGENT_MAIN_SESSION=1` in its environment.
+Any plugin can tell an agent's main conversation from its others: a session is the main one when `AGENT_MAIN_SESSION` in its environment is its own session id. A session opened from inside the main one can inherit the variable, and then it names the other.
 
 What Hearth passes on from someone is marked as theirs: `<said by="NAME" id="ID">words</said>`, or `<said self id="ID">words</said>` for what the agent wrote itself.
 
 ## Status
 
-`hearth status` shows, for each agent, whether its main conversation is running and if not why, the sessions beside it, its plugins, the wakes it is owed and what each is waiting for, and its recent turns. `--json` is for scripts. What was said is never shown.
+`hearth status` shows, for each agent, whether its main conversation is running and can be reached and if not why, the sessions beside it, its plugins, the wakes it is owed and what each is waiting for, and its recent turns. `--json` is for scripts. What was said is never shown.
 
 ## Hearing that an agent has stopped
 
@@ -196,7 +196,7 @@ Install `hearth[otel]` and set the standard OpenTelemetry variables for `hearth 
 OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318   # OTLP over HTTP/protobuf
 ```
 
-It exports a `hearth.turn` span for each turn, linked to the trace each wake was raised in (`hearth wake` records any `TRACEPARENT` it runs under), and measurements of whether each main conversation is running, how its starts and turns went, and how late wakes were shown. No prompt, reply or note is ever exported. To join these with Claude Code's own telemetry, use `session.id` and `prompt.id`; an agent whose manifest turns that on also carries `hearth.agent`.
+It exports a `hearth.turn` span for each turn, linked to the trace each wake was raised in (`hearth wake` records any `TRACEPARENT` it runs under), and measurements of whether each main conversation is running and can be reached, how its starts and turns went, and how late wakes were shown. No prompt, reply or note is ever exported. To join these with Claude Code's own telemetry, use `session.id` and `prompt.id`; an agent whose manifest turns that on also carries `hearth.agent`.
 
 ## Development
 

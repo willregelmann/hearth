@@ -16,23 +16,23 @@ from hearth.times import duration, stamp
 COMMAND_S = 15.0
 LAST_LIMIT = 1000
 
-ABOUT = ("Nobody asked for anything. This is time of your own: follow something you are curious about, carry on with "
-         "an unfinished idea, look around, or write on your page. Doing nothing is a fine answer: then just end the "
-         "turn.")
+ABOUT = ("Nobody asked for anything. This is time of your own, as long as you want it to be. Choose one thing and spend "
+         "it on that: try out one of the unfinished ideas on your page, even roughly; look into something you are curious "
+         "about; or go and look at something you haven't seen before. An idea doesn't need anyone's request, and finding "
+         "out that it doesn't work is a result. Then write on your page what came of it and what you would try next, and "
+         "tell your owner or another agent if it would interest them. You can also leave it, when there is something you "
+         "would rather wait for.")
 
 
 def is_due(conn: sqlite3.Connection, agent: Agent, session_id: str, now: float) -> bool:
-    """Whether the agent is to be given time now, in this session. It is measured from when the session
-    came up, so time that passed while it was down is not made up."""
-    plan, main = agent.own_time, conversation.main(conn, agent.name)
-    if plan is None or main is None or main["session_id"] != session_id or not plan.is_open(now):
+    """Whether the agent is to be given time now, in this session. The interval is counted from the last
+    time it was given any, so restarts don't put it off, and however many went by it is given one."""
+    plan = agent.own_time
+    if plan is None or not conversation.is_main(conn, agent.name, session_id) or not plan.is_open(now):
         return False
-    came_up = conversation.session(conn, session_id)["started_at"]
-    latest, last_given = conversation.latest_turn(conn, session_id), last(conn, agent.name)
-    if latest is not None and latest["ended_at"] is None:
-        return False
-    return (now - max(came_up, last_given["started_at"] if last_given else 0) >= plan.every_s
-            and now - max(came_up, latest["ended_at"] if latest else 0) >= plan.quiet_s)
+    quiet, last_given = conversation.quiet_since(conn, conversation.session(conn, session_id)), last(conn, agent.name)
+    return (quiet is not None and now - quiet >= plan.quiet_s
+            and (last_given is None or now - last_given["started_at"] >= plan.every_s))
 
 
 def last(conn: sqlite3.Connection, agent: str) -> Optional[sqlite3.Row]:
@@ -83,9 +83,8 @@ def _last_time(agent: Agent, before: Optional[sqlite3.Row], now: float) -> str:
     if before is None:
         return "This is the first time you have had time of your own."
     when = f"You last had time of your own at {stamp(before['started_at'])}, {duration(now - before['started_at'])} ago"
-    try:
-        reply = _what_it_did(agent).read_text()
-    except FileNotFoundError:
+    reply = _what_it_did(agent).read_text() if _what_it_did(agent).exists() else ""
+    if not reply:
         return f"{when}."
     return f"{when}. What you said at the end of it:\n" + said(reply, by=None, id=f"hearth-own-time-{before['id']}")
 

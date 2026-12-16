@@ -18,6 +18,8 @@ class Config:
     retry_max_s: float = 1800.0
     start_timeout_s: float = 90.0    # how long a session may take to come up
     settled_s: float = 60.0          # how long it must stay up before it counts as back
+    quiet_s: float = 300.0           # how long nothing must have happened in a session before it is replaced
+    check_turn_s: float = 1800.0     # how long a turn may go on before its session is asked whether it still does
 
     sign_in_s: float = 600.0         # how often an agent's sign-in is looked at
 

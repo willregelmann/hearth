@@ -12,7 +12,7 @@ Its hooks tell Hearth which sessions are running and how their turns end, and te
 | Session end | Records that the session has ended |
 | Prompt | Records the turn and what began it, refuses one no person typed when the agent has had its turns for the day, and shows it what is due, or what is gathered for the agent's [own time](../capabilities/GIVE-TIME.md), when the prompt is Hearth's signal |
 | Turn end | Records whether the turn finished, failed or was interrupted |
-| Monitor | Signals the session when something is due in it |
+| Monitor | Records that the session can be reached. Signals it when something is due in it, or to see whether a long turn is still under way |
 | Commands | Set a wake, show [status](STATUS.md), list the agents. Each runs the [operator's command](COMMANDS.md) of the same name |
 
 ## Invariants
