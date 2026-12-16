@@ -52,7 +52,8 @@ def pending_wakes(conn: sqlite3.Connection, agent: str, session_id: str, cli: st
 
 def guidance(agent: str, is_main: bool, cli: str) -> str:
     which = ("This is your main conversation. It goes on for as long as you do: it is kept running, and brought back "
-             "with everything in it after a crash or a restart. A person may join it at any moment."
+             "with everything in it after a crash or a restart. A person may join it at any moment. If you are told "
+             "that Hearth's monitor has stopped, leave it: it starts again once this conversation is quiet."
              if is_main else
              "This is a conversation beside your main one, which goes on separately.")
     return (
