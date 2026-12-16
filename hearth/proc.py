@@ -27,13 +27,26 @@ def _proc_start(pid: int) -> Optional[str]:
     return f"proc:{fields[19]}" if fields and len(fields) > 19 else None
 
 
-def _ps_start(pid: int) -> Optional[str]:
+def _ps(pid: int, field: str) -> Optional[str]:
     try:
-        out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+        out = subprocess.run(["ps", "-o", f"{field}=", "-p", str(pid)], capture_output=True, text=True,
                              env={**os.environ, "LC_ALL": "C"}, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return None
     return out.stdout.strip() or None
+
+
+def _ps_start(pid: int) -> Optional[str]:
+    return _ps(pid, "lstart")
+
+
+def _state(pid: int) -> Optional[str]:
+    """The process's state letter, read from ``/proc`` where it exists and from ``ps`` elsewhere. "X" is
+    dead. None when it can't be read."""
+    if HAVE_PROC:
+        fields = _proc_stat(pid)
+        return fields[0] if fields else "X"
+    return (_ps(pid, "stat") or "")[:1] or None
 
 
 def start_time(pid: int) -> Optional[str]:
@@ -55,11 +68,7 @@ def exists(pid: int) -> bool:
         return False
     except PermissionError:
         pass
-    if HAVE_PROC:
-        fields = _proc_stat(pid)
-        if fields is None or fields[0] in ("Z", "X"):
-            return False
-    return True
+    return _state(pid) not in ("Z", "X")
 
 
 def is_same_process(pid: int, started: Optional[str]) -> bool:
