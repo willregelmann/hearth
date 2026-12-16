@@ -13,7 +13,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     agent TEXT NOT NULL,
     pid INTEGER NOT NULL,
     pstart TEXT,
-    transcript TEXT,
+    named_main TEXT,
+    monitor_pid INTEGER,
+    monitor_pstart TEXT,
     started_at REAL NOT NULL,
     ended_at REAL
 );
@@ -33,6 +35,7 @@ CREATE TABLE IF NOT EXISTS turns (
     session_id TEXT NOT NULL,
     prompt_id TEXT NOT NULL,
     started_at REAL NOT NULL,
+    heard_at REAL NOT NULL,
     ended_at REAL,
     outcome TEXT,
     UNIQUE (session_id, prompt_id)

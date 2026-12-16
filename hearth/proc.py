@@ -25,9 +25,10 @@ def _proc_start(pid: int) -> Optional[str]:
 
 
 def _ps(pid: int, field: str) -> Optional[str]:
+    # ps prints times in the reader's time zone, and a start has to read the same to every process.
     try:
         out = subprocess.run(["ps", "-o", f"{field}=", "-p", str(pid)], capture_output=True, text=True,
-                             env={**os.environ, "LC_ALL": "C"}, timeout=10)
+                             env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return None
     return out.stdout.strip() or None

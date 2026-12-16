@@ -4,7 +4,7 @@ import signal
 import subprocess
 import sys
 
-from conftest import agent, configure, hearth, main_session, quiet, register, status, wait_until
+from conftest import agent, configure, hearth, main_session, quiet, register, status, wait_until, wakes
 
 
 def kill(fake, session: str) -> None:
@@ -63,7 +63,7 @@ def test_bringing_a_session_back_is_tried_less_and_less_often_while_it_keeps_dyi
         kill(fake, fake.starts[0]["session"])
         wait_until(lambda: len(fake.starts) == n, f"start {n}")
     times = [s["t"] for s in fake.entries("starting")]
-    assert times[3] - times[2] >= 3.5       # 4 seconds after the third try, less what a slow machine adds to it
+    assert times[4] - times[3] >= 3.5       # 4 seconds after the third try, less what a slow machine adds to it
 
 
 def test_one_agent_that_wont_start_holds_up_no_other(home, root, fake, keeper):
@@ -99,7 +99,7 @@ def test_a_session_beside_the_main_one_runs_in_the_callers_folder_and_never_beco
     agent(home, "ash")
     (root / "elsewhere").mkdir()
     beside = subprocess.Popen([sys.executable, "-c", "from hearth.cli import join; join()", "ash", "--here"],
-                              cwd=root / "elsewhere", env={**os.environ, "HEARTH_HOME": str(home.root), "AGENT_MAIN_SESSION": "1"},
+                              cwd=root / "elsewhere", env={**os.environ, "HEARTH_HOME": str(home.root), "AGENT_MAIN_SESSION": "the caller's"},
                               start_new_session=True)
     try:
         main, here = wait_until(lambda: fake.starts if len(fake.starts) == 2 else None, "both sessions")
@@ -107,7 +107,7 @@ def test_a_session_beside_the_main_one_runs_in_the_callers_folder_and_never_beco
         for same in ("agent", "config_dir", "foo"):
             assert here[same] == main[same]
         assert here["options"]["--model"] == "haiku" and here["options"]["--plugin-dir"] == main["options"]["--plugin-dir"]
-        assert (main["main"], here["main"]) == ("1", None)
+        assert (main["main"], here["main"]) == (main["session"], None)
         report = status(home)
         assert report["main"]["session"] == main["session"]
         assert [b["session"] for b in report["beside"]] == [here["session"]]
@@ -126,6 +126,63 @@ def test_the_main_conversation_is_the_one_a_person_cleared_it_into(home, root, f
     kill(fake, cleared)
     wait_until(lambda: len(fake.starts) == 3, "the session to come back")
     assert fake.starts[-1]["session"] == cleared
+
+
+def test_a_cleared_main_session_is_told_its_new_id_once_nothing_is_going_on_in_it(home, root, fake, keeper):
+    configure(home, fake, quiet_s=0.5)
+    register(home, root)
+    keeper()
+    session = main_session(home)
+    fake.type(session, "/clear")
+    cleared = wait_until(lambda: next((s for s in fake.starts if s["source"] == "clear"), None), "the clear")
+    assert cleared["main"] == session
+    fake.set("hold")
+    fake.type(cleared["session"], "hello")
+    quiet(1.5)
+    assert len(fake.starts) == 2
+    fake.unset("hold")
+    again = wait_until(lambda: fake.starts[2:], "the session to be started again")[0]
+    assert (again["session"], again["source"], again["main"]) == (cleared["session"], "resume", cleared["session"])
+
+
+def test_a_session_that_nothing_can_reach_is_reported_and_started_again_but_not_during_a_turn(home, root, fake, keeper):
+    configure(home, fake, quiet_s=0.5)
+    register(home, root)
+    keeper()
+    session = main_session(home)
+    fake.set("hold")
+    fake.type(session, "a long job")
+    wait_until(lambda: fake.prompts(), "the turn to begin")
+    fake.set("deaf")
+    assert "monitor" in wait_until(lambda: status(home)["main"]["lacks"], "the loss to be reported")
+    hearth(home, "wake", "--agent", "ash", "--note", "are you there?")
+    fake.unset("deaf")
+    quiet(1.5)
+    assert len(fake.starts) == 1
+    fake.unset("hold")
+    wait_until(lambda: wakes(home)["are you there?"] == "done", "the wake to get through")
+    assert main_session(home) == session and len(fake.starts) == 2
+
+
+def test_the_main_conversation_is_brought_back_after_its_working_directory_changes(home, root, fake, keeper):
+    ash = register(home, root)
+    keeper()
+    session = main_session(home)
+    typed_turn(fake, session)
+    (root / "moved").mkdir()
+    ash.manifest.write_text(ash.manifest.read_text().replace("ash-work", "moved"))
+    for _ in range(2):
+        hearth(home, "agent", "reload", "ash")
+        assert main_session(home) == session
+    assert fake.starts[-1]["cwd"].endswith("moved")
+
+
+def test_a_session_is_the_same_one_in_whatever_time_zone_it_is_looked_at(home, root, fake, keeper):
+    register(home, root, "ash", "[env]", 'TZ = "Asia/Tokyo"')
+    keeper()
+    main_session(home)
+    quiet()
+    assert status(home)["main"]["running"] and len(fake.starts) == 1
 
 
 def test_removing_an_agent_stops_its_main_conversation_and_registering_it_again_brings_it_back(
@@ -152,6 +209,19 @@ def test_a_reload_brings_the_same_conversation_back_with_the_manifest_as_it_is_n
     hearth(home, "agent", "reload", "ash")
     assert main_session(home) == session
     assert fake.starts[-1]["options"]["--model"] == "haiku"
+
+
+def test_a_new_main_conversation_is_new_however_fast_the_keeper_is(home, root, fake, keeper):
+    configure(home, fake, tick_s=0.001)
+    register(home, root)
+    keeper()
+    had = [main_session(home)]
+    for _ in range(3):
+        typed_turn(fake, had[-1])
+        agent(home, "ash", "--new")
+        had.append(main_session(home))
+        assert status(home)["beside"] == []
+    assert len(set(had)) == 4
 
 
 def test_only_one_keeper_runs_for_a_home(home, keeper):

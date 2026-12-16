@@ -53,7 +53,8 @@ def pending_wakes(conn: sqlite3.Connection, agent: str, session_id: str, cli: st
 
 def guidance(agent: str, is_main: bool, cli: str) -> str:
     which = ("This is your main conversation. It goes on for as long as you do: it is kept running, and brought back "
-             "with everything in it after a crash or a restart. A person may join it at any moment."
+             "with everything in it after a crash or a restart. A person may join it at any moment. If you are told "
+             "that Hearth's monitor has stopped, leave it: it starts again once this conversation is quiet."
              if is_main else
              "This is a conversation beside your main one, which goes on separately.")
     return (
@@ -72,13 +73,12 @@ MONITOR = "Hearth: what is due in this conversation"
 
 
 def session_start(data: dict, env: Mapping[str, str], home: Home, now: float) -> Optional[dict]:
-    agent, session_id, is_main = env["HEARTH_AGENT"], data["session_id"], env.get("AGENT_MAIN_SESSION") == "1"
+    agent, session_id = env["HEARTH_AGENT"], data["session_id"]
     with opened(home) as conn:
         with transaction(conn):
             conversation.started(conn, session_id=session_id, agent=agent, pid=deliver.claude_pid(env),
-                                 transcript=data.get("transcript_path"), is_main=is_main, now=now,
-                                 hold=home.config(env).delay)
-        cli = _cli(env)
+                                 named_main=env.get("AGENT_MAIN_SESSION"), now=now, hold=home.config(env).delay)
+        cli, is_main = _cli(env), conversation.is_main(conn, agent, session_id)
         return _adds("SessionStart", f"{guidance(agent, is_main, cli)}\n\n{pending_wakes(conn, agent, session_id, cli, now)}")
 
 
@@ -95,23 +95,22 @@ def prompt(data: dict, env: Mapping[str, str], home: Home, now: float) -> Option
     """A prompt is about to start a turn, or to join the one under way. A signal brings what is due with it,
     and one that comes when nothing is due any more starts no turn."""
     agent, session_id, prompt_id = env["HEARTH_AGENT"], data["session_id"], data["prompt_id"]
+    config = home.config(env)
     with opened(home) as conn, transaction(conn):
-        turn = conversation.turn(conn, session_id, prompt_id)
+        conversation.close_others(conn, session_id, prompt_id, now, config.delay)
         text, wakes, begun_by, before = None, [], deliver.came_from(data.get("prompt", "")), None
         if deliver.is_signal(data.get("prompt", "")):
-            due = deliver.due_here(conn, agent, session_id, now)
+            due = deliver.due_here(conn, config, agent, session_id, now)
             if due:
                 text, wakes = deliver.compose(due, session_id, now)
                 begun_by = conversation.WAKE
-            elif turn is not None:
-                text = "Nothing is due any more."
-            elif deliver.has_own_time(conn, home, agent, session_id, now):
+            elif conversation.turn(conn, session_id, prompt_id) is not None:
+                text = "Nothing is due now. Hearth also signals to see whether a long turn is still under way."
+            elif deliver.has_own_time(conn, home, config, agent, session_id, now):
                 begun_by, before = conversation.OWN_TIME, own_time.last(conn, agent)
             else:
                 return _refuses("Nothing is due any more.")
-        turn_id = turn["id"] if turn else conversation.begin_turn(conn, agent, session_id, prompt_id, begun_by, now,
-                                                                 home.config(env).delay)
-        wake.take(conn, wakes, turn_id, now)
+        wake.take(conn, wakes, conversation.begin_turn(conn, agent, session_id, prompt_id, begun_by, now), now)
     # After the transaction: the manifest's commands can take a while, and one of them may be hearth's.
     if begun_by == conversation.OWN_TIME:
         text = own_time.gather(agents.load(home, agent), before, now, deliver.ROOM)
