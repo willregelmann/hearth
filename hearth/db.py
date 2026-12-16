@@ -85,7 +85,9 @@ INSERT INTO wakes(id, agent, session_id, source, key, idem, note, not_before, cr
 DROP TABLE old_wakes;
 DROP TABLE conversations;
 """
-VERSION = 1
+# What has changed in the schema since, in order. Each is made once, in a new store as in an old one.
+CHANGES = ("ALTER TABLE turns ADD COLUMN begun_by TEXT",)
+VERSION = 1 + len(CHANGES)
 
 
 def connect(home: Home) -> sqlite3.Connection:
@@ -101,7 +103,7 @@ def connect(home: Home) -> sqlite3.Connection:
             if _version(conn) < VERSION:
                 conn.execute("PRAGMA journal_mode=WAL")
                 with transaction(conn):
-                    _create(conn)
+                    _update(conn)
     conn.execute("PRAGMA synchronous=FULL")
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
@@ -111,11 +113,12 @@ def _version(conn: sqlite3.Connection) -> int:
     return conn.execute("PRAGMA user_version").fetchone()[0]
 
 
-def _create(conn: sqlite3.Connection) -> None:
+def _update(conn: sqlite3.Connection) -> None:
     old = conn.execute("SELECT 1 FROM sqlite_master WHERE name='conversations'").fetchone() is not None
-    for script in ((_CARRY_OVER, SCHEMA, _CARRY_WAKES) if old else (SCHEMA,)):
+    first = (_CARRY_OVER, SCHEMA, _CARRY_WAKES) if old else (SCHEMA,)
+    for script in (first, *((change,) for change in CHANGES))[_version(conn):]:
         # Not executescript, which would commit the transaction this has to happen in.
-        for statement in filter(str.strip, script.split(";")):
+        for statement in filter(str.strip, ";".join(script).split(";")):
             conn.execute(statement)
     conn.execute(f"PRAGMA user_version={VERSION}")
 

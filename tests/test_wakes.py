@@ -98,6 +98,16 @@ def test_a_turn_that_goes_on_after_it_stopped_owes_what_joins_it_until_it_stops_
     assert fake.shown().count("also this") == 2
 
 
+def test_a_turn_counts_as_a_persons_only_if_claude_code_says_that_a_person_sent_it(home, root, fake):
+    register(home, root)
+    agent(home, "ash")
+    session = main_session(home)
+    for n, give in enumerate((fake.type, fake.send), 1):
+        give(session, "Carry on from where you left off.")
+        wait_until(lambda: len(fake.entries("turn-end")) == n, "the turn to end")
+    assert [t["begun_by"] for t in status(home)["turns"]] == ["event", "person"]
+
+
 def test_a_turn_whose_end_was_never_recorded_does_not_keep_its_wake_for_good(home, root, fake):
     configure(home, fake, check_turn_s=0.5)
     register(home, root)

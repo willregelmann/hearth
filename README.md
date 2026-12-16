@@ -45,6 +45,12 @@ model = "sonnet"                # optional
 permission_mode = "auto"        # any mode Claude Code accepts; this is the default
 claude_args = []                # extra arguments for every session
 
+[own_time]                      # time of its own; without this table it gets none
+every = "4h"                    # at most this often
+quiet = "15m"                   # only once the main conversation has been quiet this long; this is the default
+between = ["09:00", "22:00"]    # in the machine's local time; default: all day
+show = ["recent-messages"]      # commands whose output it is shown
+
 [env]                           # extra environment for its sessions
 SOME_TOKEN = "..."
 
@@ -85,6 +91,12 @@ hearth wake cancel 12 --reason 'the deploy was rolled back'
 It carries a source label, a key and a note, and no payload: the source's own tools show the agent what it is about. It is accepted whether or not anything is running, and it is written down before the command says so. A key already accepted from that source for that agent raises nothing again, so a source can retry safely.
 
 When a wake is due, it starts a turn in the conversation it is for, or joins the turn under way there. A wake an agent sets is for the conversation that set it, or for the main one if that is no longer running. It is done only when a turn that was shown it has finished. If the turn fails or the session dies, the wake is shown again later, and says that it may have been seen before. After a failed turn the agent is given no other until a while has passed, longer with each failure in a row.
+
+## Time of its own
+
+An agent whose manifest has an `[own_time]` table gets a turn in which nobody asked for anything, when its main conversation has been quiet. It is shown its page, what it said at the end of its last such turn, and what each command under `show` prints. It is told to choose one thing and spend the time on that, to keep the results in a file in its working directory with a line or two about them on its page, and that it can also leave it. The interval is counted from the last such turn, whatever was restarted since. However many it missed while the machine was off, it gets one when it is back.
+
+The commands run with `sh`, in the agent's working directory and with its environment, each for at most 15 seconds. Their output is shown unchanged. They share a few thousand characters, and of a longer output only the last whole lines are shown, with how many were left out, so have a command print the newest last.
 
 ## The plugin
 

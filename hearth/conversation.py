@@ -9,6 +9,9 @@ from typing import Optional
 from hearth import proc, wake
 
 FINISHED, FAILED, INTERRUPTED = "finished", "failed", "interrupted"
+# What a turn can begin with. Claude Code's own events are what it tells a session of by itself, such as
+# background work that ended or a message from another session.
+PERSON, WAKE, OWN_TIME, EVENT = "person", "wake", "own time", "event"
 
 
 # Which sessions are running ------------------------------------------------------------------------
@@ -157,12 +160,13 @@ def close_others(conn: sqlite3.Connection, session_id: str, prompt_id: str, now:
             end_turn(conn, row["id"], INTERRUPTED, now, hold)
 
 
-def begin_turn(conn: sqlite3.Connection, agent: str, session_id: str, prompt_id: str, now: float) -> int:
+def begin_turn(conn: sqlite3.Connection, agent: str, session_id: str, prompt_id: str, begun_by: str,
+               now: float) -> int:
     """The turn is under way with this prompt: it begins, or a prompt has joined it. One that had stopped
     and is joined goes on."""
-    conn.execute("INSERT INTO turns(agent, session_id, prompt_id, started_at, heard_at) VALUES (?,?,?,?,?) "
+    conn.execute("INSERT INTO turns(agent, session_id, prompt_id, begun_by, started_at, heard_at) VALUES (?,?,?,?,?,?) "
                  "ON CONFLICT(session_id, prompt_id) DO UPDATE SET heard_at=excluded.heard_at, ended_at=NULL, outcome=NULL",
-                 (agent, session_id, prompt_id, now, now))
+                 (agent, session_id, prompt_id, begun_by, now, now))
     return turn(conn, session_id, prompt_id)["id"]
 
 
@@ -178,6 +182,10 @@ def rests_until(conn: sqlite3.Connection, agent: str, delay) -> float:
         "SELECT count(*), max(ended_at) FROM turns WHERE agent=? AND outcome=? AND id > "
         "COALESCE((SELECT max(id) FROM turns WHERE agent=? AND outcome=?), 0)", (agent, FAILED, agent, FINISHED)).fetchone()
     return last + delay(failed) if failed else 0.0
+
+
+def began_with(conn: sqlite3.Connection, turn_id: int, begun_by: str) -> None:
+    conn.execute("UPDATE turns SET begun_by=? WHERE id=?", (begun_by, turn_id))
 
 
 def end_turn(conn: sqlite3.Connection, turn_id: int, outcome: str, now: float, hold) -> None:
@@ -196,6 +204,11 @@ def _open_turns(conn: sqlite3.Connection, session_id: str) -> list:
 def _interrupt(conn: sqlite3.Connection, session_id: str, now: float, hold) -> None:
     for row in _open_turns(conn, session_id):
         end_turn(conn, row["id"], INTERRUPTED, now, hold)
+
+
+def latest_turn_begun_by(conn: sqlite3.Connection, agent: str, begun_by: str) -> Optional[sqlite3.Row]:
+    return conn.execute("SELECT * FROM turns WHERE agent=? AND begun_by=? ORDER BY id DESC LIMIT 1",
+                        (agent, begun_by)).fetchone()
 
 
 def recent_turns(conn: sqlite3.Connection, agent: str, limit: int) -> list:

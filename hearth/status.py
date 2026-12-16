@@ -3,10 +3,11 @@ import sqlite3
 from typing import Optional
 
 from hearth import agent as agents
-from hearth import conversation, deliver, keep, page, wake
+from hearth import conversation, keep, own_time, page, wake
 from hearth.claude import Claude, ClaudeError
 from hearth.db import opened
 from hearth.home import Config, Home
+from hearth.times import duration, stamp
 
 RECENT_TURNS = 10
 
@@ -22,12 +23,15 @@ def _names(home: Home, conn: sqlite3.Connection) -> list:
 
 
 def _agent(home: Home, config: Config, conn: sqlite3.Connection, name: str, now: float) -> dict:
-    out: dict = {"name": name, "registered": agents.exists(home, name), "problem": None, "plugins": [], "page": None}
+    out: dict = {"name": name, "registered": agents.exists(home, name), "problem": None, "plugins": [], "page": None,
+                 "own_time": None}
     if out["registered"]:
         try:
             agent = agents.load(home, name)
             out["plugins"] = _plugins(home, config, agent)
             out["page"] = {"path": str(page.path(agent)), "unseen": max(0, len(page.read(agent)) - page.LIMIT)}
+            given = own_time.last(conn, name)
+            out["own_time"] = agent.own_time and {"every_s": agent.own_time.every_s, "last": given and given["started_at"]}
         except agents.ManifestError as exc:
             out["problem"] = str(exc)
     main = conversation.main(conn, name)
@@ -45,7 +49,7 @@ def _agent(home: Home, config: Config, conn: sqlite3.Connection, name: str, now:
                      "attempts": w["attempts"], "why": waiting(w, unreached, rests_until, now)}
                     for w in wake.listing(conn, agent=name)]
     out["turns"] = [{"session": t["session_id"], "started_at": t["started_at"], "ended_at": t["ended_at"],
-                     "outcome": t["outcome"], "woken_by": t["woken_by"]}
+                     "outcome": t["outcome"], "begun_by": t["begun_by"], "woken_by": t["woken_by"]}
                     for t in conversation.recent_turns(conn, name, RECENT_TURNS)]
     return out
 
@@ -64,11 +68,11 @@ def waiting(w: sqlite3.Row, unreached: Optional[str], rests_until: float, now: f
     if w["state"] == wake.RUNNING:
         return "shown to a turn that is running"
     if (w["not_before"] or 0) > now:
-        return f"due {deliver.stamp(w['not_before'])}"
+        return f"due {stamp(w['not_before'])}"
     if (w["held_until"] or 0) > now:
-        return f"its last turn did not finish; shown again after {deliver.stamp(w['held_until'])}"
+        return f"its last turn did not finish; shown again after {stamp(w['held_until'])}"
     if rests_until > now:
-        return f"due; the agent's last turn failed, so the next one is given after {deliver.stamp(rests_until)}"
+        return f"due; the agent's last turn failed, so the next one is given after {stamp(rests_until)}"
     return f"due; {unreached or 'waiting for a turn to take it'}"
 
 
@@ -87,17 +91,21 @@ def render(report: dict) -> str:
         if main["problem"] and not main["running"]:
             lines.append(f"    {main['problem']}")
         if main["retry_at"] and not main["running"]:
-            lines.append(f"    next try at {deliver.stamp(main['retry_at'])}")
-        lines += [f"  beside it: {b['session']} since {deliver.stamp(b['since'])}" for b in a["beside"]]
+            lines.append(f"    next try at {stamp(main['retry_at'])}")
+        lines += [f"  beside it: {b['session']} since {stamp(b['since'])}" for b in a["beside"]]
         if a["page"] and a["page"]["unseen"]:
             lines.append(f"  page {a['page']['path']}: too long, so its last {a['page']['unseen']} characters are never shown")
+        if a["own_time"]:
+            lines.append(f"  time of its own: every {duration(a['own_time']['every_s'])}, last "
+                         + (stamp(a["own_time"]["last"]) if a["own_time"]["last"] else "never"))
         lines += [f"  plugin {p['plugin']}: " + ("loads" if p["loads"] else f"DOES NOT LOAD: {p['detail']}")
                   for p in a["plugins"]]
         lines += [f"  wake {w['id']} from {w['source']}: {w['why']}" for w in a["wakes"]]
         for t in a["turns"]:
-            took = f", {deliver.duration(t['ended_at'] - t['started_at'])}" if t["ended_at"] else ""
-            lines.append(f"  turn {deliver.stamp(t['started_at'])}: {t['outcome'] or 'running'}{took}"
-                         + (f", woken by {t['woken_by']}" if t["woken_by"] else ""))
+            took = f", {duration(t['ended_at'] - t['started_at'])}" if t["ended_at"] else ""
+            lines.append(f"  turn {stamp(t['started_at'])}: {t['outcome'] or 'running'}{took}"
+                         + (f", begun by {t['begun_by']}" if t["begun_by"] else "")
+                         + (f" from {t['woken_by']}" if t["woken_by"] else ""))
     if not report["agents"]:
         lines.append("no agents are registered: hearth agent add NAME")
     return "\n".join(lines)

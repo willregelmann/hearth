@@ -9,10 +9,12 @@ import sqlite3
 import time
 from typing import Callable, Mapping, Optional
 
-from hearth import conversation, proc, wake
+from hearth import agent as agents
+from hearth import conversation, own_time, proc, wake
 from hearth.db import opened, transaction
 from hearth.home import Config, Home
 from hearth.said import said
+from hearth.times import duration, stamp
 
 SIGNAL = "Something is due in this conversation. Hearth says what in this turn's context."
 # Claude Code replaces hook output over 10,000 characters with a preview of it.
@@ -30,6 +32,13 @@ def is_signal(prompt: str) -> bool:
     return prompt.startswith("<task-notification>") and SIGNAL in prompt
 
 
+def came_from(prompt: str) -> str:
+    """Who seems to have begun a turn with this prompt. Claude Code wraps most of its own events in one of these
+    tags. What has neither counts as a person's until the turn ends, because only then does Claude Code say who
+    sent it, and turning a person away would lose what they wrote."""
+    return conversation.EVENT if prompt.startswith(("<task-notification>", "<cross-session-message ")) else conversation.PERSON
+
+
 def due_here(conn: sqlite3.Connection, config: Config, agent: str, session_id: str, now: float) -> list:
     """The due wakes that are this session's to show: its own, and in the main conversation also those of
     sessions that are not running. None are while the agent rests after a failure."""
@@ -40,27 +49,25 @@ def due_here(conn: sqlite3.Connection, config: Config, agent: str, session_id: s
     return [w for w in due if w["session_id"] not in elsewhere]
 
 
-def due_now(conn: sqlite3.Connection, config: Config, agent: str, session_id: str, now: float) -> frozenset:
+def has_own_time(conn: sqlite3.Connection, home: Home, config: Config, agent: str, session_id: str, now: float) -> bool:
+    """Whether the agent is to be given time of its own here. A manifest that can't be read gives none; the
+    keeper reports it."""
+    try:
+        return (now >= conversation.rests_until(conn, agent, config.delay)
+                and own_time.is_due(conn, agents.load(home, agent), session_id, now))
+    except agents.ManifestError:
+        return False
+
+
+def due_now(conn: sqlite3.Connection, home: Home, config: Config, agent: str, session_id: str, now: float) -> frozenset:
     """Everything the session is to be signalled for. A signal also settles whether a turn is still under
     way: it joins one that is, and comes as a prompt of its own when the turn is over."""
-    unsure = conversation.may_be_over(conn, session_id, now - config.check_turn_s)
-    return frozenset(w["id"] for w in due_here(conn, config, agent, session_id, now)) | (
-        {"turn"} if unsure else frozenset())
-
-
-def stamp(t: float) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
-
-
-def duration(seconds: float) -> str:
-    s = int(seconds)
-    if s < 60:
-        return f"{s}s"
-    if s < 3600:
-        return f"{s // 60}m"
-    if s < 86400:
-        return f"{s // 3600}h {s % 3600 // 60}m"
-    return f"{s // 86400}d {s % 86400 // 3600}h"
+    due = {w["id"] for w in due_here(conn, config, agent, session_id, now)}
+    if conversation.may_be_over(conn, session_id, now - config.check_turn_s):
+        due.add("turn")
+    if not due and has_own_time(conn, home, config, agent, session_id, now):
+        due.add("own time")
+    return frozenset(due)
 
 
 def show(w: sqlite3.Row, session_id: str, now: float) -> str:
@@ -117,7 +124,7 @@ def watch(home: Home, config: Config, env: Mapping[str, str], emit: Callable[[st
             if here and here["monitor_pid"] != os.getpid():
                 with transaction(conn):
                     conversation.monitored(conn, here["session_id"], os.getpid())
-            due = due_now(conn, config, agent, here["session_id"], now) if here else frozenset()
+            due = due_now(conn, home, config, agent, here["session_id"], now) if here else frozenset()
             if due and (due != signaled or now >= repeat_at):
                 repeat = FIRST_REPEAT_S if due != signaled else min(repeat * 2, LAST_REPEAT_S)
                 repeat_at = now + repeat

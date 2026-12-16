@@ -149,7 +149,8 @@ class Telemetry:
 
     def turn(self, turn: sqlite3.Row, wakes: list) -> None:
         """A turn that has ended, with the wakes it was shown."""
-        labels = {"hearth.agent": turn["agent"], "hearth.turn.outcome": turn["outcome"]}
+        labels = {"hearth.agent": turn["agent"], "hearth.turn.outcome": turn["outcome"],
+                  "hearth.turn.begun_by": turn["begun_by"]}
         if self._meter is not None:
             self._turns.add(1, labels)
             self._duration.record(turn["ended_at"] - turn["started_at"], labels)

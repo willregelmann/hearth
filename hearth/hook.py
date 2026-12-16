@@ -9,9 +9,10 @@ import time
 from typing import Mapping, Optional
 
 from hearth import agent as agents
-from hearth import conversation, deliver, page, wake
+from hearth import claude, conversation, deliver, own_time, page, wake
 from hearth.db import opened, transaction
 from hearth.home import Home
+from hearth.times import stamp
 
 # How much of a session's opening context the list of pending wakes may take. Each wake shown is shown
 # whole; what doesn't fit is counted, never dropped silently.
@@ -40,7 +41,7 @@ def pending_wakes(conn: sqlite3.Connection, agent: str, session_id: str, cli: st
                    "is due."], 0
     for shown, w in enumerate(sorted(rows, key=lambda w: (w["not_before"] or 0, w["id"]))):
         where = "" if w["session_id"] in (None, session_id) else f", for your conversation {w['session_id']}"
-        when = "due now" if (w["not_before"] or 0) <= now else f"due {deliver.stamp(w['not_before'])}"
+        when = "due now" if (w["not_before"] or 0) <= now else f"due {stamp(w['not_before'])}"
         part = f"Wake {w['id']} from {w['source']}{where}, {when}." + deliver.note(w)
         if used and used + len(part) > WAKES_BUDGET:
             parts.append(f"And {len(rows) - shown} more: run `{cli} wake list --agent {agent}`.")
@@ -97,25 +98,39 @@ def prompt(data: dict, env: Mapping[str, str], home: Home, now: float) -> Option
     config = home.config(env)
     with opened(home) as conn, transaction(conn):
         conversation.close_others(conn, session_id, prompt_id, now, config.delay)
-        text, wakes = None, []
+        text, wakes, begun_by, before = None, [], deliver.came_from(data.get("prompt", "")), None
         if deliver.is_signal(data.get("prompt", "")):
             due = deliver.due_here(conn, config, agent, session_id, now)
             if due:
                 text, wakes = deliver.compose(due, session_id, now)
-            elif conversation.turn(conn, session_id, prompt_id) is None:
-                return _refuses("Nothing is due any more.")
-            else:
+                begun_by = conversation.WAKE
+            elif conversation.turn(conn, session_id, prompt_id) is not None:
                 text = "Nothing is due now. Hearth also signals to see whether a long turn is still under way."
-        wake.take(conn, wakes, conversation.begin_turn(conn, agent, session_id, prompt_id, now), now)
+            elif deliver.has_own_time(conn, home, config, agent, session_id, now):
+                begun_by, before = conversation.OWN_TIME, own_time.last(conn, agent)
+            else:
+                return _refuses("Nothing is due any more.")
+        wake.take(conn, wakes, conversation.begin_turn(conn, agent, session_id, prompt_id, begun_by, now), now)
+    # After the transaction: the manifest's commands can take a while, and one of them may be hearth's.
+    if begun_by == conversation.OWN_TIME:
+        text = own_time.gather(agents.load(home, agent), before, now, deliver.ROOM)
     return _adds("UserPromptSubmit", text) if text else None
 
 
 def _ends_turn(outcome: str):
     def ends(data: dict, env: Mapping[str, str], home: Home, now: float) -> None:
+        prompt_id = data.get("prompt_id") or ""
+        a_persons = claude.sent_by_a_person(data["transcript_path"], prompt_id)
         with opened(home) as conn, transaction(conn):
-            turn = conversation.turn(conn, data["session_id"], data.get("prompt_id"))
+            turn = conversation.turn(conn, data["session_id"], prompt_id)
             if turn is not None:
                 conversation.end_turn(conn, turn["id"], outcome, now, home.config(env).delay)
+                if turn["begun_by"] == conversation.PERSON and a_persons is False:
+                    conversation.began_with(conn, turn["id"], conversation.EVENT)
+        if turn is not None and turn["begun_by"] == conversation.OWN_TIME:
+            # In a turn that failed, what Claude Code gives as the last message is its own error.
+            said = data.get("last_assistant_message") if outcome == conversation.FINISHED else None
+            own_time.remember(agents.load(home, turn["agent"]), said or "")
     return ends
 
 

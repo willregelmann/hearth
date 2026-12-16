@@ -11,7 +11,7 @@ What Hearth asks of Claude Code, the one program it wraps and the only product t
 | Out | To the main conversation, its own session id in its environment, as `AGENT_MAIN_SESSION` |
 | Out | Requests to list the background sessions, join one, stop one, or start one again that it has just stopped |
 | Out | A question: is this agent signed in? |
-| In | Whether there is a transcript with a given session id in the agent's configuration directory |
+| In | Whether there is a transcript with a given session id in the agent's configuration directory, and whether it says that a person sent a given prompt |
 | In | The plugin's hooks and monitor, run in every session, interactive or in the background |
 
 ## Invariants

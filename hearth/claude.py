@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 from typing import Optional
 
@@ -33,6 +34,20 @@ _JOB = re.compile(r"backgrounded\W+([0-9a-f]{8})\b")
 
 class ClaudeError(Exception):
     pass
+
+
+def sent_by_a_person(transcript: str, prompt_id: str) -> Optional[bool]:
+    """Whether a person sent any prompt of this turn, rather than Claude Code itself, another session or a
+    plugin. None when the transcript doesn't say: a prompt gets there only after its own hook has run."""
+    origins = []
+    with suppress(OSError), open(transcript, errors="replace") as lines:
+        for line in lines:
+            if prompt_id in line:
+                with suppress(ValueError):      # the last line can be half written
+                    entry = json.loads(line)
+                    if entry.get("type") == "user" and entry.get("promptId") == prompt_id:
+                        origins.append(entry.get("origin") or {})
+    return any(origin.get("kind") == "human" for origin in origins) if origins else None
 
 
 def _env_in(path: Path) -> dict:

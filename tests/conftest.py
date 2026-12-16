@@ -39,9 +39,16 @@ class FakeClaude:
         (self.dir / name).unlink(missing_ok=True)
 
     def type(self, session: str, text: str) -> None:
-        (self.dir / "typed").mkdir(exist_ok=True)
+        self._give("typed", session, text)
+
+    def send(self, session: str, text: str) -> None:
+        """A prompt that no person typed."""
+        self._give("sent", session, text)
+
+    def _give(self, how: str, session: str, text: str) -> None:
+        (self.dir / how).mkdir(exist_ok=True)
         (self.dir / f".{session}").write_text(text)
-        (self.dir / f".{session}").replace(self.dir / "typed" / session)
+        (self.dir / f".{session}").replace(self.dir / how / session)
 
     def transcript(self, session: str) -> Path:
         return next(self.dir.parent.glob(f"*/projects/*/{session}.jsonl"))

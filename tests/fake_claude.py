@@ -15,6 +15,7 @@ What it does is steered from the directory named by FAKE_CLAUDE_DIR:
   signed-out     while this file exists, nobody is signed in
   untrusted      while this file exists, background sessions are refused
   stillborn      while this file exists, a background session dies before it starts
+  sent/<id>      a prompt that session gets from something other than a person, with nothing to show it
   typed/<id>     a prompt a person types in that session; /clear and /compact do what they do
   jobs/          the background sessions it lists
   log.jsonl      what happened, one event a line
@@ -152,13 +153,14 @@ class Session:
         spared = self.env.get("CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP") == "1"
         if there("deaf") or (there("short-of-memory") and not spared):
             self.end_background_work()
-        typed = CTRL / "typed" / self.id
-        if typed.exists():
-            text = typed.read_text()
-            typed.unlink()
-            return text
+        for how, origin in (("typed", {"kind": "human"}), ("sent", None)):
+            given = CTRL / how / self.id
+            if given.exists():
+                text = given.read_text()
+                given.unlink()
+                return text, origin
         try:
-            return self.events.get_nowait()
+            return self.events.get_nowait(), {"kind": "task-notification"}
         except queue.Empty:
             return None
 
@@ -169,13 +171,13 @@ class Session:
             contexts=contexts(answers))
         return refusal is None
 
-    def turn(self, prompt: str) -> None:
+    def turn(self, prompt: str, origin: dict) -> None:
         prompt_id = str(uuid.uuid4())
         if not self.submit(prompt, prompt_id, False):
             return
         self.transcript.parent.mkdir(parents=True, exist_ok=True)
         with open(self.transcript, "a") as f:
-            f.write(json.dumps({"prompt": prompt}) + "\n")
+            f.write(json.dumps({"type": "user", "promptId": prompt_id, "message": prompt, "origin": origin}) + "\n")
         self.began_in = self.transcript.parent
         self.go_on_while("hold", prompt_id)
         while not self.stopping:
@@ -188,7 +190,7 @@ class Session:
         while there(name) and not self.stopping:
             more = self.waiting()
             if more:
-                self.submit(more, prompt_id, True)
+                self.submit(more[0], prompt_id, True)
             time.sleep(0.02)
 
     def stop_turn(self, prompt_id: str) -> None:
@@ -211,13 +213,13 @@ class Session:
         self.start(source)
         self.monitors()
         while not self.stopping:
-            prompt = self.waiting()
+            prompt, origin = self.waiting() or (None, None)
             if prompt == "/clear":
                 self.clear()
             elif prompt == "/compact":
                 self.start("compact")
             elif prompt:
-                self.turn(prompt)
+                self.turn(prompt, origin)
             time.sleep(0.02)
         self.end_background_work()
         self.hooks("SessionEnd", reason="other")
