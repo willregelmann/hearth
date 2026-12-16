@@ -20,6 +20,9 @@ log = logging.getLogger("hearth")
 
 KEEP_EVERY_S = 5.0
 FORGET_EVERY_S = 3600.0
+# A turn is recorded some time after the moment it is said to have ended: its hook has to start, and to wait
+# for the store.
+RECORDED_WITHIN_S = 120.0
 
 
 class NotKept(Exception):
@@ -162,7 +165,7 @@ class Keeper:
         won't, holds up no other."""
         self.home.ensure()
         busy: dict = {}
-        forget_at, exported_to = 0.0, self.clock()
+        forget_at, began, exported = 0.0, self.clock(), set()
         self.telemetry.watch(self._state)
         with _only_one(self.home.lock, wait=False), ThreadPoolExecutor(thread_name_prefix="keep") as pool:
             log.info("keeping the agents in %s", self.home.root)
@@ -176,16 +179,19 @@ class Keeper:
                     forget_at = self.clock() + FORGET_EVERY_S
                     with opened(self.home) as conn, transaction(conn):
                         wake.forget_old(conn, self.clock())
-                exported_to = self._export_turns(exported_to)
+                exported = self._export_turns(began, exported)
                 stop.wait(min(KEEP_EVERY_S, self.config.tick_s * 5))
 
-    def _export_turns(self, since: float) -> float:
-        until = self.clock()
-        if self.telemetry.enabled:
-            with opened(self.home) as conn:
-                for turn in conversation.ended_turns(conn, since, until):
+    def _export_turns(self, since: float, exported: set) -> set:
+        """Export each turn that has ended and wasn't yet. Returns those that could still be met again."""
+        if not self.telemetry.enabled:
+            return exported
+        with opened(self.home) as conn:
+            ended = conversation.ended_turns(conn, max(since, self.clock() - RECORDED_WITHIN_S))
+            for turn in ended:
+                if turn["id"] not in exported:
                     self.telemetry.turn(turn, wake.of_turn(conn, turn["id"]))
-        return until
+        return {turn["id"] for turn in ended}
 
     def _state(self) -> dict:
         now, names = self.clock(), agents.names(self.home)
