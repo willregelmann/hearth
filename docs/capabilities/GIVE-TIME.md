@@ -6,7 +6,7 @@ What to do with it is the agent's judgment. That what it might need is in front 
 
 ## Invariants
 
-- **The agent is told that nobody asked for anything and that the time is its own, with what it could do with it, and that it can leave it.** What it did with it goes on its page.
+- **The agent is told that nobody asked for anything and that the time is its own, with what it could do with it, and that it can leave it.** What comes of it goes in a file of its own, and its page gets a line or two that say where.
 - **What the turn is shown is gathered for it. The agent never has to remember to look.**
 - Time is given only between the hours its manifest names, and never more often than it says.
 - A conversation in use is not interrupted: time is given only after it has been quiet, and never in a turn that is under way. What is due comes first. After a turn fails it waits as [what is due](DELIVER.md) does.
