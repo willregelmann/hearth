@@ -164,6 +164,15 @@ def test_a_session_that_nothing_can_reach_is_reported_and_started_again_but_not_
     assert main_session(home) == session and len(fake.starts) == 2
 
 
+def test_a_session_can_still_be_reached_when_the_machine_runs_short_of_memory(home, root, fake, keeper):
+    register(home, root)
+    keeper()
+    main_session(home)
+    fake.set("short-of-memory")
+    quiet()
+    assert status(home)["main"]["lacks"] is None
+
+
 def test_the_main_conversation_is_brought_back_after_its_working_directory_changes(home, root, fake, keeper):
     ash = register(home, root)
     keeper()
