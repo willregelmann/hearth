@@ -19,9 +19,9 @@ LAST_LIMIT = 1000
 ABOUT = ("Nobody asked for anything. This is time of your own, as long as you want it to be. Choose one thing and spend "
          "it on that: try out one of the unfinished ideas on your page, even roughly; look into something you are curious "
          "about; or go and look at something you haven't seen before. An idea doesn't need anyone's request, and finding "
-         "out that it doesn't work is a result. Then write on your page what came of it and what you would try next, and "
-         "tell your owner or another agent if it would interest them. You can also leave it, when there is something you "
-         "would rather wait for.")
+         "out that it doesn't work is a result. Put the results in a file in your working directory, and a line or "
+         "two on your page: what came of it, where it is, and what you would try next. Tell your owner or "
+         "another agent if it would interest them. You can also leave it, when there is something you would rather wait for.")
 
 
 def is_due(conn: sqlite3.Connection, agent: Agent, session_id: str, now: float) -> bool:

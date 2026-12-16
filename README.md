@@ -94,7 +94,7 @@ When a wake is due, it starts a turn in the conversation it is for, or joins the
 
 ## Time of its own
 
-An agent whose manifest has an `[own_time]` table gets a turn in which nobody asked for anything, when its main conversation has been quiet. It is shown its page, what it said at the end of its last such turn, and what each command under `show` prints. It is told to choose one thing and spend the time on that, to write on its page what came of it, and that it can also leave it. The interval is counted from the last such turn, whatever was restarted since. However many it missed while the machine was off, it gets one when it is back.
+An agent whose manifest has an `[own_time]` table gets a turn in which nobody asked for anything, when its main conversation has been quiet. It is shown its page, what it said at the end of its last such turn, and what each command under `show` prints. It is told to choose one thing and spend the time on that, to keep the results in a file in its working directory with a line or two about them on its page, and that it can also leave it. The interval is counted from the last such turn, whatever was restarted since. However many it missed while the machine was off, it gets one when it is back.
 
 The commands run with `sh`, in the agent's working directory and with its environment, each for at most 15 seconds. Their output is shown unchanged. They share a few thousand characters, and of a longer output only the last whole lines are shown, with how many were left out, so have a command print the newest last.
 
