@@ -131,8 +131,7 @@ class Telemetry:
             m.create_observable_gauge("hearth.sessions.open", callbacks=[self._observe_sessions], unit="{session}",
                                       description="Sessions a person has open")
         if logger_provider is not None:
-            from opentelemetry.sdk._logs import LoggingHandler
-            self._log_handler = LoggingHandler(logger_provider=logger_provider)
+            self._log_handler = _LogExport(logger_provider.get_logger("hearth"))
             log.addHandler(self._log_handler)
 
     # Making one -----------------------------------------------------------------------------------
@@ -291,6 +290,23 @@ class Telemetry:
         return self._observe("sessions", lambda r: {"hearth.agent": r[0]})
 
 
+class _LogExport(logging.Handler):
+    """Hands Hearth's own log lines to OpenTelemetry, which ties each to the trace it was written in."""
+
+    def __init__(self, logger):
+        super().__init__()
+        self._logger = logger
+
+    def emit(self, record: logging.LogRecord) -> None:
+        from opentelemetry.logs import SeverityNumber
+        try:
+            self._logger.emit(timestamp=int(record.created * 1e9), severity_text=record.levelname,
+                              severity_number=SeverityNumber(min(record.levelno // 10, 5) * 4 + 1),
+                              body=record.getMessage(), exception=record.exc_info[1] if record.exc_info else None)
+        except Exception:
+            self.handleError(record)
+
+
 class _Unavailable(Exception):
     pass
 
@@ -324,12 +340,12 @@ def _provider(signal: str, env: Mapping[str, str], resource):
             else:
                 Exp = ConsoleMetricExporter
             return MeterProvider(resource=resource, metric_readers=[PeriodicExportingMetricReader(Exp())])
-        from opentelemetry.sdk._logs import LoggerProvider
-        from opentelemetry.sdk._logs.export import BatchLogRecordProcessor, ConsoleLogExporter
+        from opentelemetry.sdk.logs import LoggerProvider
+        from opentelemetry.sdk.logs.export import BatchLogRecordProcessor, ConsoleLogRecordExporter
         if exporter == "otlp":
-            from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter as Exp
+            from opentelemetry.exporter.otlp.proto.http.log_exporter import OTLPLogExporter as Exp
         else:
-            Exp = ConsoleLogExporter
+            Exp = ConsoleLogRecordExporter
         provider = LoggerProvider(resource=resource)
         provider.add_log_record_processor(BatchLogRecordProcessor(Exp()))
         return provider

@@ -216,6 +216,23 @@ async def test_a_collector_that_is_down_costs_signals_never_a_turn_and_stopping_
         assert time.monotonic() - began < tel.SHUTDOWN_S + 2, "stopping waited on a dead collector"
 
 
+def test_the_gateways_log_is_exported_tied_to_the_trace_it_was_written_in():
+    from opentelemetry.sdk.logs import LoggerProvider
+    from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+    exported, tracer = InMemoryLogRecordExporter(), TracerProvider()
+    logs = LoggerProvider()
+    logs.add_log_record_processor(SimpleLogRecordProcessor(exported))
+    telemetry = tel.Telemetry(tracer_provider=tracer, logger_provider=logs)
+    try:
+        with tracer.get_tracer("test").start_as_current_span("turn") as span:
+            tel.log.error("check %s failed", "inbox")
+    finally:
+        telemetry.shutdown()
+    [record] = [r.log_record for r in exported.get_finished_logs()]
+    assert (record.body, record.severity_number.name) == ("check inbox failed", "ERROR")
+    assert record.trace_id == span.get_span_context().trace_id
+
+
 def test_telemetry_asked_for_but_impossible_is_reported_never_silent(monkeypatch):
     shown = tel.Telemetry.from_env({"OTEL_EXPORTER_OTLP_ENDPOINT": "http://x", "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc"})
     assert shown.problem and "grpc" in shown.problem
