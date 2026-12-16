@@ -43,6 +43,7 @@ def show(agent: Agent) -> str:
              "about, what you are curious about, your unfinished ideas. Only you and your owner write it, every "
              "conversation of yours starts with it, and it changes when you edit the file.")
     if len(text) > LIMIT:
-        intro += (f" It is {len(text)} characters long and only its first {LIMIT} are shown, so shorten it: what is "
-                  "cut off you will not see.")
+        intro += (f" It is {len(text)} characters long and only its first {LIMIT} are shown here, so you don't see "
+                  "the rest. Open the file and move detail from it into files in your working directory, leaving a line "
+                  "that says where each is, until the page fits.")
     return f"{intro}\n\n{text[:LIMIT] or '(It is empty.)'}"
