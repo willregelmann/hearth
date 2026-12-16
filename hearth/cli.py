@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime
 
 from hearth import agent as agents
-from hearth import conversation, deliver, hook, keep, page, status, wake
+from hearth import deliver, hook, keep, page, status, wake
 from hearth.claude import PLUGIN_DIR, Claude, ClaudeError
 from hearth.db import opened, transaction
 from hearth.home import ConfigError, Home
@@ -118,9 +118,8 @@ def cmd_agent_list(args, home: Home) -> int:
 def cmd_agent_reload(args, home: Home) -> int:
     """A session keeps the options it was started with, so a manifest applies by bringing it back."""
     agent = agents.load(home, args.name)
-    keeper = keep.Keeper(home, home.config())
-    keeper.put_down(agent)
-    print(f"{agent.name}'s main conversation is running with its manifest as it is now ({keeper.bring_up(agent)})")
+    session_id = keep.Keeper(home, home.config()).restart(agent)
+    print(f"{agent.name}'s main conversation is running with its manifest as it is now ({session_id})")
     return 0
 
 
@@ -220,22 +219,23 @@ def cmd_wake(args, home: Home) -> int:
 
 
 def _wake_list(args, home: Home) -> int:
+    me = os.environ.get("HEARTH_AGENT")
+    if me and args.agent not in (None, me):
+        raise CommandError(f"an agent lists only its own wakes, and this is a session of {me}")
     with opened(home) as conn:
-        wakes = [dict(w) for w in wake.listing(conn, agent=args.agent, **({"states": wake.STATES} if args.all else {}))]
+        wakes = [dict(w) for w in wake.listing(conn, agent=args.agent or me, **({"states": wake.STATES} if args.all else {}))]
     if args.json:
         print(json.dumps(wakes, indent=2))
         return 0
     if not wakes:
         print("no wakes")
     for w in wakes:
-        line = f"{w['id']:>5}  {w['state']:<8} {w['agent']}  {w['source']}  {w['key']}"
+        line = f"{w['id']:>5}  {w['state']:<8} {w['agent']}  {w['source']}  {w['key']}  set by {w['raised_by'] or w['source']}"
         if w["not_before"]:
             line += f"  not before {deliver.stamp(w['not_before'])}"
-        if w["note"]:
-            line += f"  {w['note']!r}"
         if w["cancel_reason"]:
             line += f"  cancelled by {w['canceled_by']}: {w['cancel_reason']!r}"
-        print(line)
+        print(line + deliver.note(w))
     return 0
 
 
@@ -266,11 +266,7 @@ def cmd_join(args, home: Home) -> int:
         agent.prepare()
         claude.interactive(claude.options(main=False))
     keeper = keep.Keeper(home, config)
-    if args.new:
-        keeper.put_down(agent)
-        with opened(home) as conn, transaction(conn):
-            conversation.begin_anew(conn, agent.name)
-    session_id = keeper.bring_up(agent)
+    session_id = keeper.restart(agent, anew=True) if args.new else keeper.bring_up(agent)
     jobs = claude.job_ids(session_id)
     if not jobs:
         raise CommandError(f"{agent.name}'s main conversation is open in a terminal of its own, not in the "
