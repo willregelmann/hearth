@@ -7,8 +7,9 @@ the plugin directories a session is given, prompts that start a turn or join the
 
 What it does is steered from the directory named by FAKE_CLAUDE_DIR:
   hold           while this file exists, a turn goes on
-  fail           while this file exists, turns end in an API error
+  fail           while this file exists, turns end in an API error, the one it names if any
   signed-out     while this file exists, nobody is signed in
+  expires        when the sign-in runs out
   untrusted      while this file exists, background sessions are refused
   stillborn      while this file exists, a background session dies before it starts
   typed/<id>     a prompt a person types in that session; /clear and /compact do what they do
@@ -164,7 +165,7 @@ class Session:
             return
         failed = there("fail")
         self.hooks("StopFailure" if failed else "Stop", prompt_id=prompt_id, last_assistant_message="SECRET-REPLY-TEXT",
-                   **({"error": "server_error"} if failed else {}))
+                   **({"error": (CTRL / "fail").read_text() or "server_error"} if failed else {}))
         log("turn-end", session=self.id, prompt_id=prompt_id, failed=failed)
 
     def clear(self) -> None:
@@ -261,6 +262,8 @@ def main(argv: list) -> int:
     if argv[:1] == ["plugin"]:
         return plugin_command(argv[1:])
     if argv[:2] == ["auth", "status"]:
+        print(json.dumps({"loggedIn": not there("signed-out"), "loginExpiresAt": (CTRL / "expires").read_text()}
+                         if there("expires") else {"loggedIn": not there("signed-out")}))
         return 1 if there("signed-out") else 0
     if argv[:1] == ["agents"]:
         jobs = [job_of(p.name) for p in (CTRL / "jobs").glob("[!.]*")] if there("jobs") else []

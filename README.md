@@ -46,6 +46,8 @@ permission_mode = "auto"        # any mode Claude Code accepts; this is the defa
 unasked_turns_a_day = 100       # how many turns a day can begin without a person typing; this is the default
 may = ["..."]                   # what the agent is told it may do without asking; replaces the default list
 needs_a_yes = ["..."]           # what needs your yes first; replaces the default list
+tell = "notify-me"              # run when the agent stops working, and when that is over
+silent_after = "2d"             # finishing no turn for this long is a problem; default: never
 claude_args = []                # extra arguments for every session
 
 [own_time]                      # time of its own; without this table it gets none
@@ -120,6 +122,19 @@ What Hearth passes on from someone is marked as theirs: `<said by="NAME" id="ID"
 ## Status
 
 `hearth status` shows, for each agent, whether its main conversation is running and if not why, the sessions beside it, its plugins, the wakes it is owed and what each is waiting for, and its recent turns. `--json` is for scripts. What was said is never shown.
+
+## Hearing that an agent has stopped
+
+While `hearth keep` runs, it runs the manifest's `tell` command when one of these begins, and again when it is over:
+
+| `HEARTH_PROBLEM` | What it means |
+|---|---|
+| `down` | The main conversation can't be brought back |
+| `signed-out` | The agent has to be signed in again |
+| `limit` | The agent has had its day's turns that nobody typed |
+| `silent` | No turn has finished for as long as `silent_after` |
+
+The news is on the command's standard input. `HEARTH_PROBLEM_STATE` is `began` or `over`, and `HEARTH_AGENT` names the agent. The command runs with `sh` in the agent's directory in Hearth's home, for at most 30 seconds. One that fails is tried again later and shows on `hearth status`. Nothing is told while `hearth keep` itself isn't running.
 
 ## Telemetry
 

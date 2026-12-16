@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from hearth import agent as agents
-from hearth import conversation, wake
+from hearth import conversation, tell, wake
 from hearth.claude import Claude, ClaudeError
 from hearth.db import opened, transaction
 from hearth.home import Config, Home
@@ -49,6 +49,8 @@ class Keeper:
                  telemetry: Optional[Telemetry] = None):
         self.home, self.config, self.clock = home, config, clock
         self.telemetry = telemetry or Telemetry()
+        self._read: dict = {}        # each agent as its manifest last read
+        self._sign_ins: dict = {}    # whether each one's sign-in had ended, and when that was looked at
 
     def bring_up(self, agent: agents.Agent) -> str:
         """The id of the main conversation's session, started or brought back if it isn't running. Raises
@@ -148,6 +150,40 @@ class Keeper:
         except NotKept as exc:
             log.error("agent %s: its main conversation is not running: %s", name, exc)
 
+    def look_after(self, name: str) -> None:
+        """One look at one agent, and at whether its owner has something to hear about it."""
+        self.tend(name)
+        try:
+            self._read[name] = agents.load(self.home, name)
+        except agents.ManifestError:
+            pass        # reported by tend; the owner is told the way the manifest said before
+        if name in self._read:
+            self._tell(self._read[name])
+
+    def _tell(self, agent: agents.Agent) -> None:
+        with opened(self.home) as conn:
+            wrong = tell.found(conn, agent, self._sign_in_ended(agent), f"To sign in, {how_to_open(agent)}, then use /login.",
+                               self.clock())
+            with transaction(conn):
+                tell.note(conn, agent.name, wrong, self.clock())
+            for problem in tell.of(conn, agent.name):
+                if tell.is_news(problem, self.clock()):
+                    failure = tell.run(agent, self.home, problem)
+                    if failure is not None:
+                        log.error("agent %s: the command that tells its owner failed: %s", agent.name, failure)
+                    with transaction(conn):
+                        tell.told(conn, problem, failure, self.clock(), self.config.delay)
+
+    def _sign_in_ended(self, agent: agents.Agent) -> bool:
+        ended, looked_at = self._sign_ins.get(agent.name, (False, 0.0))
+        if self.clock() - looked_at >= self.config.sign_in_s:
+            try:
+                ended = Claude(agent, self.home, self.config).sign_in_ended(self.clock())
+            except ClaudeError as exc:
+                log.error("agent %s: could not see whether it is signed in: %s", agent.name, exc)
+            self._sign_ins[agent.name] = ended, self.clock()
+        return ended
+
     def _load(self, name: str) -> agents.Agent:
         try:
             return agents.load(self.home, name)
@@ -171,7 +207,7 @@ class Keeper:
                     if name not in busy or busy[name].done():
                         if name in busy and busy[name].exception():
                             log.error("agent %s could not be looked after", name, exc_info=busy[name].exception())
-                        busy[name] = pool.submit(self.tend, name)
+                        busy[name] = pool.submit(self.look_after, name)
                 if self.clock() >= forget_at:
                     forget_at = self.clock() + FORGET_EVERY_S
                     with opened(self.home) as conn, transaction(conn):

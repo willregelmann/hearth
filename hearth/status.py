@@ -2,7 +2,7 @@
 import sqlite3
 
 from hearth import agent as agents
-from hearth import conversation, deliver, keep, own_time, page, wake
+from hearth import conversation, deliver, keep, own_time, page, tell, wake
 from hearth.claude import Claude, ClaudeError
 from hearth.db import opened
 from hearth.home import Config, Home
@@ -38,6 +38,8 @@ def _agent(home: Home, config: Config, conn: sqlite3.Connection, name: str, now:
     running = conversation.running(conn, name)
     out["main"] = {"session": main_id, "running": main_id in {r["session_id"] for r in running},
                    "problem": main["problem"] if main else None, "retry_at": main["retry_at"] if main and (main["retry_at"] or 0) > now else None}
+    out["problems"] = [{"kind": p["kind"], "since": p["since"], "over_at": p["over_at"], "text": p["text"],
+                        "told_at": p["told_at"], "failure": p["failure"]} for p in tell.of(conn, name)]
     out["beside"] = [{"session": r["session_id"], "since": r["started_at"]} for r in running if r["session_id"] != main_id]
     spent = deliver.is_spent(conn, home, name, now)
     out["unasked_turns_today"] = {"had": conversation.unasked_today(conn, name, now), "spent": spent}
@@ -86,6 +88,11 @@ def render(report: dict) -> str:
             lines.append(f"    {main['problem']}")
         if main["retry_at"] and not main["running"]:
             lines.append(f"    next try at {stamp(main['retry_at'])}")
+        for p in a["problems"]:
+            lines.append(f"  PROBLEM since {stamp(p['since'])}" + (f", over since {stamp(p['over_at'])}" if p["over_at"] else "")
+                         + f": {p['text']}")
+            if p["failure"]:
+                lines.append(f"    the owner could NOT BE TOLD, the command failed: {p['failure']}")
         lines += [f"  beside it: {b['session']} since {stamp(b['since'])}" for b in a["beside"]]
         if a["page"] and a["page"]["unseen"]:
             lines.append(f"  page {a['page']['path']}: too long, so its last {a['page']['unseen']} characters are never shown")

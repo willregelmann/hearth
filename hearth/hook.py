@@ -138,7 +138,7 @@ def _ends_turn(outcome: str):
         with opened(home) as conn, transaction(conn):
             turn = conversation.turn(conn, data["session_id"], data.get("prompt_id"))
             if turn is not None:
-                conversation.end_turn(conn, turn["id"], outcome, now, home.config(env).delay)
+                conversation.end_turn(conn, turn["id"], outcome, now, home.config(env).delay, data.get("error"))
         if turn is not None and turn["begun_by"] == conversation.OWN_TIME:
             own_time.remember(agents.load(home, turn["agent"]), data.get("last_assistant_message") or "")
     return ends

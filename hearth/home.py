@@ -19,6 +19,8 @@ class Config:
     start_timeout_s: float = 90.0    # how long a session may take to come up
     settled_s: float = 60.0          # how long it must stay up before it counts as back
 
+    sign_in_s: float = 600.0         # how often an agent's sign-in is looked at
+
     def delay(self, tries: int) -> float:
         """How long to wait after the ``tries``-th failure in a row."""
         return min(self.retry_s * 2 ** min(max(tries, 1) - 1, 30), self.retry_max_s)

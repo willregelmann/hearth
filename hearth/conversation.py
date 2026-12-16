@@ -121,9 +121,10 @@ def begin_turn(conn: sqlite3.Connection, agent: str, session_id: str, prompt_id:
                         (agent, session_id, prompt_id, begun_by, now)).lastrowid
 
 
-def end_turn(conn: sqlite3.Connection, turn_id: int, outcome: str, now: float, hold) -> None:
-    """Can come more than once for a turn: a hook may keep one going after it first stopped."""
-    conn.execute("UPDATE turns SET ended_at=?, outcome=? WHERE id=?", (now, outcome, turn_id))
+def end_turn(conn: sqlite3.Connection, turn_id: int, outcome: str, now: float, hold, error: Optional[str] = None) -> None:
+    """Can come more than once for a turn: a hook may keep one going after it first stopped. ``error`` is
+    Claude Code's name for what a failed one failed of."""
+    conn.execute("UPDATE turns SET ended_at=?, outcome=?, error=? WHERE id=?", (now, outcome, error, turn_id))
     if outcome == FINISHED:
         wake.finish(conn, turn_id, now)
     else:
@@ -142,6 +143,18 @@ def latest_turn(conn: sqlite3.Connection, session_id: str) -> Optional[sqlite3.R
 def latest_turn_begun_by(conn: sqlite3.Connection, agent: str, begun_by: str) -> Optional[sqlite3.Row]:
     return conn.execute("SELECT * FROM turns WHERE agent=? AND begun_by=? ORDER BY id DESC LIMIT 1",
                         (agent, begun_by)).fetchone()
+
+
+def last_ended(conn: sqlite3.Connection, agent: str) -> Optional[sqlite3.Row]:
+    return conn.execute("SELECT * FROM turns WHERE agent=? AND ended_at IS NOT NULL ORDER BY ended_at DESC LIMIT 1",
+                        (agent,)).fetchone()
+
+
+def last_heard(conn: sqlite3.Connection, agent: str) -> Optional[float]:
+    """When the agent last finished a turn or, if its main session has come up since, when it did."""
+    return conn.execute("SELECT max(t) FROM (SELECT max(ended_at) AS t FROM turns WHERE agent=? AND outcome=? UNION ALL "
+                        "SELECT started_at FROM sessions JOIN mains USING (session_id) WHERE mains.agent=?)",
+                        (agent, FINISHED, agent)).fetchone()[0]
 
 
 def unasked_today(conn: sqlite3.Connection, agent: str, now: float) -> int:
