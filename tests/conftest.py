@@ -22,7 +22,10 @@ SECRET_REPLY = "SECRET-REPLY-TEXT"
 
 
 class FakeClaude:
+    running = None      # the one the test now under way uses
+
     def __init__(self, root: Path):
+        FakeClaude.running = self
         self.dir = root / "fake"
         self.dir.mkdir()
         self.path = root / "claude"
@@ -63,6 +66,12 @@ class FakeClaude:
         wait_until(lambda: {e["job"] for e in self.entries("starting")} <= {e["job"] for e in self.entries("start")},
                    "every session to have started")
         return self.entries("start")
+
+    def settled(self) -> None:
+        """Wait until every background session has run all its start hooks. Hearth counts one as running from
+        the first of them."""
+        wait_until(lambda: len(self.entries("starting")) == len([s for s in self.starts if s["job"] and s["source"] in
+                                                                 ("startup", "resume")]), "every session to have started")
 
     def prompts(self, session: str = None) -> list:
         return [p for p in self.entries("prompt") if session in (None, p["session"])]
@@ -160,7 +169,9 @@ def main_session(home: Home, name: str = "ash") -> str:
     def running():
         main = status(home, name)["main"]
         return main["session"] if main["running"] else None
-    return wait_until(running, f"{name}'s main session to be running")
+    session = wait_until(running, f"{name}'s main session to be running")
+    FakeClaude.running.settled()
+    return session
 
 
 def status(home: Home, name: str = "ash") -> dict:
@@ -183,4 +194,6 @@ def hearth(home: Home, *args: str, stdin: str = "", env: dict = None, check: boo
 
 
 def agent(home: Home, *args: str, **kwargs) -> subprocess.CompletedProcess:
-    return hearth(home, *args, command="join", **kwargs)
+    done = hearth(home, *args, command="join", **kwargs)
+    FakeClaude.running.settled()
+    return done
