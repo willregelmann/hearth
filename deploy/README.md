@@ -11,7 +11,7 @@ cp deploy/launchd/hearth.keep.plist ~/Library/LaunchAgents/
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/hearth.keep.plist
 ```
 
-It starts when you log in, finds `hearth` and `claude` through your login shell, and logs to `~/Library/Logs/hearth.log`. To stop it: `launchctl bootout gui/$(id -u)/hearth.keep`.
+It starts when you log in, finds `hearth` and `claude` in `~/.local/bin` or on your login shell's path, and logs to `~/Library/Logs/hearth.log`. To stop it: `launchctl bootout gui/$(id -u)/hearth.keep`.
 
 ## Linux, with each agent as its own user
 

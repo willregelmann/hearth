@@ -38,11 +38,11 @@ An agent has a configuration directory of its own, so it has to be signed in onc
 
 On your own machine. For Linux with each agent as its own user, [deploy/](deploy/README.md) has the commands for steps 1, 3, 4 and 7.
 
-1. **Install Hearth** and check that a login shell finds both programs, which the service needs:
+1. **Install Hearth** and check that the service will find both programs. On macOS it looks in `~/.local/bin` and on a login shell's path, which leaves out what `.zshrc` adds:
 
    ```
    uv tool install git+https://github.com/willregelmann/hearth
-   zsh -lc 'command -v hearth claude'
+   env -i HOME="$HOME" zsh -lc 'PATH="$HOME/.local/bin:$PATH"; command -v hearth claude'
    ```
 
 2. **Write the manifest**, `ash.toml`, with the agent's plugins and what each is configured with, such as a server's address:
