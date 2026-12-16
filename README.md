@@ -43,6 +43,9 @@ workdir = "~/work/ash"          # where the main conversation works; default: a 
 config_dir = "~/.claude"        # Claude Code's configuration directory; default: one of its own in Hearth's home
 model = "sonnet"                # optional
 permission_mode = "auto"        # any mode Claude Code accepts; this is the default
+unasked_turns_a_day = 100       # how many turns a day can begin without a person typing; this is the default
+may = ["..."]                   # what the agent is told it may do without asking; replaces the default list
+needs_a_yes = ["..."]           # what needs your yes first; replaces the default list
 claude_args = []                # extra arguments for every session
 
 [own_time]                      # time of its own; without this table it gets none
@@ -91,6 +94,14 @@ hearth wake cancel 12 --reason 'the deploy was rolled back'
 It carries a source label, a key and a note, and no payload: the source's own tools show the agent what it is about. It is accepted whether or not anything is running, and it is written down before the command says so. A key already accepted from that source for that agent raises nothing again, so a source can retry safely.
 
 When a wake is due, it starts a turn in the conversation it is for, or joins the turn under way there. A wake an agent sets is for the conversation that set it, or for the main one if that is no longer running. It is done only when a turn that was shown it has finished. If the turn fails or the session dies, the wake is shown again later, and says that it may have been seen before. After a failed turn the agent is given no other until a while has passed, longer with each failure in a row.
+
+## What an agent may do
+
+Every session starts by telling the agent what it may do without asking and what needs your yes. By default it may do anything in its own working directory and repositories, read the web, and message you and other agents. Spending money, contacting anyone else, and changing your systems or its own access need a yes. `may` and `needs_a_yes` in the manifest replace those lists. A yes is something you type in the conversation.
+
+In auto mode, the `needs_a_yes` list is also given to the model that judges each action, as `autoMode.soft_deny`, beside Claude Code's own rules. This is a judgment and not a boundary: it reads what a command does, and can be wrong both ways. The `may` list is not given to it, so an agent will sometimes be refused something on that list. To loosen that, add a sentence to `autoMode.allow` after `"$defaults"`, in `settings.json` in the agent's configuration directory. An entry there overrides Claude Code's own soft blocks, so keep it narrow.
+
+At most `unasked_turns_a_day` turns a day begin without a person typing, whether from wakes, time of its own, background work or other sessions. One that failed, as each does at your plan's limit, isn't counted. Past that, wakes wait for the next day and what you type still works. A message Claude Code itself delivers from another session, or its notice that background work ended, is refused past the limit and not kept. Claude Code's own scheduling tools are switched off, because what they start can't be told from what you type when it arrives.
 
 ## Time of its own
 

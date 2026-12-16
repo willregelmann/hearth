@@ -188,15 +188,19 @@ class Claude:
         return {
             "enabledPlugins": {p["id"]: p["id"] in declared for p in self.installed_plugins()},
             "env": {**self.agent.identity(self.home), **telemetry.identity(self.env, self.agent.name),
+                    "CLAUDE_CODE_DISABLE_CRON": "1",
                     # Under memory pressure Claude Code would end the plugin's monitor in an idle session.
                     "CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP": "1",
                     # The id rather than a flag: the programs a session runs inherit this, other sessions included.
                     **({"AGENT_MAIN_SESSION": session_id} if session_id else {})},
             "cleanupPeriodDays": KEEP_TRANSCRIPTS_DAYS,
             "worktree": {"bgIsolation": "none"},
-            "autoMode": {"allow": ["$defaults", WAKES.format(command=command(sys.executable))]},
+            "autoMode": {"allow": ["$defaults", WAKES.format(command=command(sys.executable))],
+                         "soft_deny": ["$defaults", *self.agent.needs_a_yes]},
             # Nobody may be watching the main session, and a question nobody answers holds its turn forever.
             "permissions": {"denyInsteadOfPrompting": main,
+                            # What these start later looks typed, and would be taken for a person.
+                            "deny": ["CronCreate", "ScheduleWakeup"],
                             "allow": [f"{tool}(/{page.path(self.agent).resolve()})" for tool in ("Read", "Edit")]},
         }
 

@@ -13,4 +13,5 @@ What the agent does with a wake is the agent's judgment. That it is shown, and t
 - A turn is told each wake's source and note, whether it may have been shown before, and how late it is.
 - **A note is marked as the words of whoever wrote it, the agent's own included, and as the same words each time it is shown.**
 - A turn is told that its reply is seen only by someone who has the conversation open.
+- An agent that has had its day's turns is not signalled. What is due stays due, and is shown when a turn is allowed again.
 - Nothing waits silently: a wake that isn't done shows on [status](../interfaces/STATUS.md) with what it is waiting for.
