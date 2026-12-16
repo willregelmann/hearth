@@ -12,9 +12,10 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from conftest import SECRET_REPLY, agent, hearth, main_session, register, wait_until
+from conftest import SECRET_REPLY, agent, hearth, main_session, quiet, register, wait_until
 from hearth import keep
 from hearth import telemetry as tel
+from hearth.db import opened, transaction
 
 TRACE = "0af7651916cd43dd8448eb211c80319c"
 
@@ -114,3 +115,17 @@ def test_claude_codes_telemetry_says_which_agent_it_is_about_only_when_asked_for
     agent(home, "wren")
     ash, wren = (s["settings"]["env"] for s in fake.starts)
     assert ash["OTEL_RESOURCE_ATTRIBUTES"] == "hearth.agent=ash" and "OTEL_RESOURCE_ATTRIBUTES" not in wren
+
+
+def test_a_turn_recorded_later_than_it_ended_is_still_exported_once(home, root, fake, signals):
+    register(home, root)
+    session = main_session(home)
+    fake.set("hold")
+    fake.type(session, "hello")
+    wait_until(fake.prompts, "the turn to start")
+    with opened(home) as conn, transaction(conn):       # so that the hook has to wait to record its end
+        fake.unset("hold")
+        quiet(1.5)
+    wait_until(signals.spans_out.get_finished_spans, "the turn's span")
+    quiet()
+    assert len(signals.spans_out.get_finished_spans()) == 1
