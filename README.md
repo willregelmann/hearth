@@ -34,6 +34,58 @@ An agent has a configuration directory of its own, so it has to be signed in onc
 - `agent ash --new` begins a new main conversation.
 - `hearth keep` keeps every registered agent's main conversation running, and tries less and less often when one won't start. The conversations don't depend on it: they go on while it is stopped. [deploy/](deploy/README.md) has files for running it under launchd and systemd.
 
+### Setting up an agent with plugins, step by step
+
+On your own machine. For Linux with each agent as its own user, [deploy/](deploy/README.md) has the commands for steps 1, 3, 4 and 7.
+
+1. **Install Hearth** and check that a login shell finds both programs, which the service needs:
+
+   ```
+   uv tool install git+https://github.com/willregelmann/hearth
+   zsh -lc 'command -v hearth claude'
+   ```
+
+2. **Write the manifest**, `ash.toml`, with the agent's plugins and what each is configured with, such as a server's address:
+
+   ```toml
+   model = "sonnet"
+
+   [[marketplace]]
+   source = "OWNER/REPO"
+
+   [[plugin]]
+   id = "NAME@MARKETPLACE"
+   options = {server = "https://memory.example.com"}
+
+   [own_time]
+   every = "4h"
+   between = ["09:00", "22:00"]
+   ```
+
+3. **Register it and install its plugins.** `--page` is optional.
+
+   ```
+   hearth agent add ash --manifest ash.toml --page page.md
+   hearth agent install ash
+   ```
+
+4. **Trust its folder and sign it in.** This opens a session as the agent. Accept the trust prompt, then use `/login`. Without a `workdir` in the manifest, the folder is this one:
+
+   ```
+   cd ~/.hearth/agents/ash/work && agent ash --here
+   ```
+
+5. **Connect each plugin that has a server**, as its own documentation says. One that says it works on the configuration directory means the agent's, `~/.hearth/agents/ash/claude`, not `~/.claude`. Run its commands with `CLAUDE_CONFIG_DIR` set to that directory. Some finish setting up only after their first session, so leave this session and open another once they are connected.
+
+6. **Start it** with `agent ash`, and leave again. It keeps running.
+
+7. **Keep it running** with the service in [deploy/](deploy/README.md).
+
+8. **Check it.**
+   - `hearth status` says that `hearth keep` is running, the main conversation is running and each plugin loads.
+   - `hearth wake --agent ash --note "say hello"` gives a finished turn on `hearth status` within a minute, and the reply when you join.
+   - Kill the session's process, or restart the machine. `hearth status` shows the same conversation running again.
+
 ### The manifest
 
 An agent is a name and a manifest, a TOML file at `agents/ash/agent.toml` in Hearth's home. `hearth agent add` writes it, from options or from a file (`--manifest file.toml`, or `-` for standard input). After editing it, run `hearth agent reload ash`, which brings the main conversation back with the manifest as it is now.
