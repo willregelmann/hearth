@@ -69,6 +69,19 @@ def test_a_turn_refused_for_its_sign_in_is_told_until_one_finishes(home, root, f
     stays(told, ("signed-out", "began"), ("signed-out", "over"))
 
 
+def test_turns_that_fail_one_after_another_are_told_with_the_reason_until_one_finishes(home, root, fake, keeper, owner):
+    told = owner()
+    keeper()
+    fake.set("fail", "rate_limit")
+    main_session(home)
+    hearth(home, "wake", "--agent", "ash", "--note", "PRIVATE-NOTE")
+    stays(told, ("failing", "began"))
+    assert "API Error: rate_limit" in (root / "told").read_text()
+    assert "PRIVATE-NOTE" not in (root / "told").read_text()
+    fake.unset("fail")
+    stays(told, ("failing", "began"), ("failing", "over"))
+
+
 def test_the_daily_limit_is_told(home, root, fake, keeper, owner):
     told = owner("unasked_turns_a_day = 1")
     keeper()

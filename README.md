@@ -181,8 +181,9 @@ While `hearth keep` runs, it runs the manifest's `tell` command when one of thes
 
 | `HEARTH_PROBLEM` | What it means |
 |---|---|
-| `down` | The main conversation can't be brought back |
+| `down` | The main conversation can't be kept running |
 | `signed-out` | The agent has to be signed in again |
+| `failing` | Several turns in a row have failed, as they do at your plan's limit |
 | `limit` | The agent has had its day's turns that nobody typed |
 | `silent` | No turn has finished for as long as `silent_after` |
 

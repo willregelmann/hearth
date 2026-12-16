@@ -134,18 +134,18 @@ def prompt(data: dict, env: Mapping[str, str], home: Home, now: float) -> Option
 
 def _ends_turn(outcome: str):
     def ends(data: dict, env: Mapping[str, str], home: Home, now: float) -> None:
-        prompt_id = data.get("prompt_id") or ""
+        prompt_id, last_message = data.get("prompt_id") or "", data.get("last_assistant_message") or ""
         a_persons = claude.sent_by_a_person(data["transcript_path"], prompt_id)
         with opened(home) as conn, transaction(conn):
             turn = conversation.turn(conn, data["session_id"], prompt_id)
             if turn is not None:
-                conversation.end_turn(conn, turn["id"], outcome, now, home.config(env).delay, data.get("error"))
+                # In a turn that failed, the last message is Claude Code's own error. In any other it is the agent's.
+                conversation.end_turn(conn, turn["id"], outcome, now, home.config(env).delay, data.get("error"),
+                                      last_message if outcome == conversation.FAILED else None)
                 if turn["begun_by"] == conversation.PERSON and a_persons is False:
                     conversation.began_with(conn, turn["id"], conversation.EVENT)
         if turn is not None and turn["begun_by"] == conversation.OWN_TIME:
-            # In a turn that failed, what Claude Code gives as the last message is its own error.
-            said = data.get("last_assistant_message") if outcome == conversation.FINISHED else None
-            own_time.remember(agents.load(home, turn["agent"]), said or "")
+            own_time.remember(agents.load(home, turn["agent"]), last_message if outcome == conversation.FINISHED else "")
     return ends
 
 

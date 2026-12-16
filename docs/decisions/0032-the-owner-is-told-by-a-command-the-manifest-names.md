@@ -17,6 +17,7 @@ Chosen option: the second, which is the owner's. Hearth names no way of reaching
 * A problem is a row in the store from when it is found until its end has been told, so a restarted keeper doesn't tell it twice.
 * A main conversation counts as not coming back after a few tries in a row, because one failed try is often put right by the next.
 * A sign-in counts as ended when Claude Code says nobody is signed in or names an expiry that has passed, or when the last turn failed for it. The last kind is over when a turn finishes.
+* Turns count as failing after a few in a row, whoever began them, and that is over when one finishes. The news holds the text Claude Code shows for the error, because at a plan's limit that says what is the matter and when it ends. It is kept in the turn's record for this, and is never the agent's reply.
 * Silence is counted from the last turn that finished, or from when the main session last came up if that is later, so a machine that was off isn't reported as an agent that was silent. It is off unless the manifest sets it, because an agent with nothing to do is silent too.
 
 ### Consequences

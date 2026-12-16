@@ -179,20 +179,26 @@ def may_be_over(conn: sqlite3.Connection, session_id: str, heard_before: float) 
 def rests_until(conn: sqlite3.Connection, agent: str, delay) -> float:
     """When the agent may next be given a turn. What makes one turn fail, such as a plan's limit, mostly
     makes the next one fail too, so it is left alone for longer with each failure in a row."""
-    failed, last = conn.execute(
-        "SELECT count(*), max(ended_at) FROM turns WHERE agent=? AND outcome=? AND id > "
-        "COALESCE((SELECT max(id) FROM turns WHERE agent=? AND outcome=?), 0)", (agent, FAILED, agent, FINISHED)).fetchone()
-    return last + delay(failed) if failed else 0.0
+    failed = failed_in_a_row(conn, agent)
+    return max(row["ended_at"] for row in failed) + delay(len(failed)) if failed else 0.0
+
+
+def failed_in_a_row(conn: sqlite3.Connection, agent: str) -> list:
+    """The turns that have failed since one last finished, oldest first."""
+    return conn.execute("SELECT * FROM turns WHERE agent=? AND outcome=? AND id > COALESCE((SELECT max(id) FROM turns "
+                        "WHERE agent=? AND outcome=?), 0) ORDER BY id", (agent, FAILED, agent, FINISHED)).fetchall()
 
 
 def began_with(conn: sqlite3.Connection, turn_id: int, begun_by: str) -> None:
     conn.execute("UPDATE turns SET begun_by=? WHERE id=?", (begun_by, turn_id))
 
 
-def end_turn(conn: sqlite3.Connection, turn_id: int, outcome: str, now: float, hold, error: Optional[str] = None) -> None:
+def end_turn(conn: sqlite3.Connection, turn_id: int, outcome: str, now: float, hold, error: Optional[str] = None,
+             error_text: Optional[str] = None) -> None:
     """Can come more than once for a turn: a hook may keep one going after it first stopped. ``error`` is
-    Claude Code's name for what a failed one failed of."""
-    conn.execute("UPDATE turns SET ended_at=?, outcome=?, error=? WHERE id=?", (now, outcome, error, turn_id))
+    Claude Code's name for what a failed one failed of, and ``error_text`` what it says about that."""
+    conn.execute("UPDATE turns SET ended_at=?, outcome=?, error=?, error_text=? WHERE id=?",
+                 (now, outcome, error, error_text, turn_id))
     if outcome == FINISHED:
         wake.finish(conn, turn_id, now)
     else:

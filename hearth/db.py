@@ -101,6 +101,7 @@ CHANGES = (
         failure TEXT,
         PRIMARY KEY (agent, kind)
     )""",
+    "ALTER TABLE turns ADD COLUMN error_text TEXT",
 )
 VERSION = 1 + len(CHANGES)
 

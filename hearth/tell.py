@@ -13,8 +13,8 @@ from hearth.agent import Agent
 from hearth.home import Home
 from hearth.times import duration, stamp
 
-DOWN, SIGNED_OUT, LIMIT, SILENT = "down", "signed-out", "limit", "silent"
-# One try that fails is often put right by the next.
+DOWN, SIGNED_OUT, FAILING, LIMIT, SILENT = "down", "signed-out", "failing", "limit", "silent"
+# One start or turn that fails is often put right by the next.
 TRIES = 3
 COMMAND_S = 30.0
 # The errors a turn ends with, by Claude Code's names, when the agent has to be signed in again.
@@ -25,11 +25,15 @@ def found(conn: sqlite3.Connection, agent: Agent, sign_in_ended: bool, how_to_si
     """What is wrong with the agent now: what to say about each problem, by its name."""
     wrong, name = {}, agent.name
     main, last = conversation.main(conn, name), conversation.last_ended(conn, name)
+    failed = conversation.failed_in_a_row(conn, name)
     if main is not None and main["tries"] >= TRIES:
-        why = main["problem"] or "each time it started, its session soon stopped"
-        wrong[DOWN] = f"{name}'s main conversation can't be brought back. {main['tries']} tries in a row have failed: {why}"
+        why = main["problem"] or "each time it started, its session soon stopped, or what is due could not reach it"
+        wrong[DOWN] = f"{name}'s main conversation can't be kept running. {main['tries']} tries in a row have failed: {why}"
     if sign_in_ended or (last is not None and last["error"] in SIGN_IN_ERRORS):
         wrong[SIGNED_OUT] = f"{name} is not signed in to Claude Code, so it can do nothing. {how_to_sign_in}"
+    elif len(failed) >= TRIES:
+        wrong[FAILING] = (f"{name}'s last {len(failed)} turns have failed. Claude Code says ({failed[-1]['error']}): "
+                          f"{failed[-1]['error_text']} What is due is tried again, less and less often, until a turn finishes.")
     if conversation.unasked_today(conn, name, now) >= agent.unasked_turns_a_day:
         wrong[LIMIT] = (f"{name} has had its {agent.unasked_turns_a_day} turns for today that nobody typed. Its wakes wait "
                         "for tomorrow. What you type still works.")
