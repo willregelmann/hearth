@@ -1,5 +1,7 @@
 # Hearth learns which sessions are open from its own plugin's hooks
 
+Superseded by ADR-0027.
+
 The third bullet of the Decision Outcome, that the hooks cover only sessions that load Hearth's plugin, superseded by ADR-0020.
 
 ## Context and Problem Statement

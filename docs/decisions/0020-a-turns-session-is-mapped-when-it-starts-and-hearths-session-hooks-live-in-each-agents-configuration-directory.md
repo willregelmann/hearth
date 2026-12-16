@@ -1,5 +1,7 @@
 # A turn's session is mapped when it starts, and Hearth's session hooks live in each agent's configuration directory
 
+Superseded by ADR-0027.
+
 Supersedes the third bullet of [ADR-0018](0018-hearth-learns-which-sessions-are-open-from-its-own-plugin-hooks.md)'s Decision Outcome, that the hooks cover only sessions that load Hearth's plugin. The rest of ADR-0018 stands.
 
 ## Context and Problem Statement

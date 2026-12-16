@@ -1,244 +1,158 @@
-"""Agents come and go without disturbing each other, and run with exactly the plugins they declare
+"""An agent is its manifest, and every process run for it is that agent's and no other's
 (docs/primitives/AGENT.md)."""
 import json
+import re
 
 import pytest
 
-from conftest import agent_status, ask, hearth_cli, push, quiet, register, status, wait_until, wakes
+from conftest import agent, hearth, main_session, quiet, register, status, wait_until
 from hearth import agent as agents
+from hearth.home import ConfigError, Home
+
+SCRUB = "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"
 
 
-async def all_done(home) -> bool:
-    found = await wakes(home)
-    return bool(found) and all(w["state"] == "done" for w in found)
+def install(ash, *ids: str) -> None:
+    """What ``claude plugin list`` will find in the agent's configuration directory."""
+    ash.config_dir.mkdir(parents=True, exist_ok=True)
+    (ash.config_dir / "fake_plugins.json").write_text(json.dumps([{"id": i, "enabled": True} for i in ids]))
 
 
-def install(agent, *ids):
-    """What `claude plugin list` will find in the agent's configuration directory."""
-    agent.config_dir.mkdir(parents=True, exist_ok=True)
-    (agent.config_dir / "fake_plugins.json").write_text(json.dumps([{"id": i, "enabled": True} for i in ids]))
+def test_an_agents_processes_name_its_configuration_directory_whatever_the_caller_is_set_to(home, root, fake):
+    ash = register(home, root)
+    hearth(home, "agent", "add", "wren")
+    for name, directory in (("ash", ash.config_dir), ("wren", home.agents / "wren" / "claude")):
+        agent(home, name, env={"CLAUDE_CONFIG_DIR": str(root / "someone-else"), "CLAUDE_CODE_SESSION_ID": "theirs"})
+        assert fake.starts[-1]["config_dir"] == fake.entries("attach")[-1]["config_dir"] == str(directory)
 
 
-async def test_registering_reloading_and_removing_one_agent_leaves_another_agents_running_turn_alone(
-        home, fake, root, start_gateway):
-    register(home, "ash", root)
-    await start_gateway()
-    fake.hold()
-    await push(home, "ash", "talk", note="long job")
-    await wait_until(lambda: len(fake.starts) == 1)
-    running = fake.starts[0]["pid"]
-
-    bee = register(home, "bee", root)
-    assert (await ask(home, op="agent.reload", agent="bee"))["state"] == "loaded"
-    bee.manifest.write_text(bee.manifest.read_text() + 'model = "haiku"\n')
-    assert (await ask(home, op="agent.reload", agent="bee"))["ok"]
-    agents.remove(home, "bee")
-    assert (await ask(home, op="agent.reload", agent="bee"))["state"] == "removed"
-    register(home, "cat", root)
-    assert (await ask(home, op="agent.reload"))["ok"]
-    await quiet()
-
-    report = await status(home)
-    assert [a["name"] for a in report["agents"]] == ["ash", "cat"]
-    assert [t["conversation"] for t in agent_status(report, "ash")["live_turns"]] == ["talk"]
-    assert len(fake.starts) == 1 and fake.ends == [], "ash's turn was disturbed"
-    fake.release()
-    await wait_until(lambda: all_done(home))
-    assert fake.ends[0]["pid"] == running
+def test_an_agent_in_claude_codes_default_directory_runs_with_the_variable_unset(home, root, fake, monkeypatch):
+    monkeypatch.setenv("HOME", str(root))
+    hearth(home, "agent", "add", "ash", "--config-dir", "~/.claude")
+    agent(home, "ash", env={"CLAUDE_CONFIG_DIR": str(root / "someone-else")})
+    assert fake.starts[0]["config_dir"] is None and fake.entries("attach")[0]["config_dir"] is None
 
 
-async def test_a_reload_that_cannot_be_applied_leaves_the_agent_as_it_was_and_says_so(
-        home, fake, root, start_gateway):
-    ash = register(home, "ash", root)
-    await start_gateway()
-    ash.manifest.write_text("this is = not [valid toml")
-
-    response = await ask(home, op="agent.reload", agent="ash")
-    assert response["ok"] is False and "left as it was" in response["error"]
-    assert agent_status(await status(home), "ash")["error"]
-
-    await push(home, "ash", "talk")
-    await wait_until(lambda: all_done(home))
-    assert fake.starts[0]["cwd"] == str(ash.workdir.resolve()), "the agent did not keep its old manifest"
-
-    ash.manifest.write_text(f'workdir = "{ash.workdir}"\nconfig_dir = "{ash.config_dir}"\n')
-    assert (await ask(home, op="agent.reload", agent="ash"))["ok"]
-    assert agent_status(await status(home), "ash")["error"] is None
-
-
-async def test_an_agent_whose_manifest_is_broken_at_start_is_listed_with_the_reason_and_keeps_its_wakes(
-        home, fake, root, start_gateway):
-    ash = register(home, "ash", root)
-    ash.manifest.write_text('colour = "blue"\n')
-    await start_gateway()
-
-    report = await status(home)
-    assert "unknown setting colour" in agent_status(report, "ash")["error"]
-    accepted = await push(home, "ash", "talk")
-    assert accepted["ok"]
-    await quiet()
+@pytest.mark.parametrize("where", ["manifest", "user settings", "project settings", "environment"])
+def test_an_agent_whose_plugins_could_not_tell_whose_they_are_is_refused(home, root, fake, where):
+    ash = register(home, root, "ash", *(["[env]", f'{SCRUB} = "true"'] if where == "manifest" else []))
+    settings = {"user settings": ash.config_dir, "project settings": ash.workdir / ".claude"}.get(where)
+    if settings:
+        settings.mkdir(exist_ok=True)
+        (settings / "settings.json").write_text(json.dumps({"env": {SCRUB: "1"}}))
+    refused = agent(home, "ash", check=False, env={SCRUB: "1"} if where == "environment" else {})
+    assert refused.returncode == 1 and SCRUB in refused.stderr and "CLAUDE_CONFIG_DIR" in refused.stderr
     assert fake.starts == []
 
-    ash.manifest.write_text(f'workdir = "{ash.workdir}"\n')
-    await ask(home, op="agent.reload", agent="ash")
-    await wait_until(lambda: all_done(home))
+
+def test_an_agent_runs_with_exactly_the_plugins_its_manifest_declares_plus_hearths_own(home, root, fake):
+    mine = root / "mine"
+    (mine / ".claude-plugin").mkdir(parents=True)
+    (mine / ".claude-plugin" / "plugin.json").write_text('{"name": "mine"}')
+    ash = register(home, root, "ash", "[[plugin]]", 'id = "good@market"', "[[plugin]]", f'dir = "{mine}"')
+    install(ash, "good@market", "stray@market")
+    agent(home, "ash")
+    assert fake.starts[0]["settings"]["enabledPlugins"] == {"good@market": True, "stray@market": False}
+    assert fake.starts[0]["options"]["--plugin-dir"] == [str(mine), hearth(home, "plugin-dir").stdout.strip()]
 
 
-async def test_removing_an_agent_lets_its_running_turn_finish_and_keeps_its_wakes(home, fake, root, start_gateway):
-    register(home, "ash", root)
-    await start_gateway()
-    fake.hold()
-    await push(home, "ash", "talk")
-    await wait_until(lambda: len(fake.starts) == 1)
-    await push(home, "ash", "talk", note="after")
-
-    agents.remove(home, "ash")
-    await ask(home, op="agent.reload", agent="ash")
-    refused = await push(home, "ash", "talk")
-    assert refused["ok"] is False and "no agent named" in refused["error"]
-    fake.release()
-    await wait_until(lambda: len(fake.ends) == 1)
-    await quiet()
-    assert len(fake.starts) == 1, "a turn was started for an agent that is no longer registered"
-    states = sorted(w["state"] for w in await wakes(home))
-    assert states == ["done", "pending"]
-
-    register(home, "ash", root)
-    await ask(home, op="agent.reload", agent="ash")
-    await wait_until(lambda: all_done(home), what="the kept wake to run once the agent is back")
-    assert "after" in fake.starts[1]["prompt"]
+def test_a_declared_plugin_that_wont_load_is_reported(home, root, fake):
+    register(home, root, "ash", "[[plugin]]", 'id = "absent@market"', "[[plugin]]", 'dir = "/nowhere"')
+    assert [(p["loads"], bool(p["detail"])) for p in status(home)["plugins"]] == [(False, True)] * 2
 
 
-async def test_an_agent_has_a_configuration_directory_of_its_own_unless_its_manifest_says_otherwise(
-        home, fake, root, start_gateway):
-    agents.add(home, "ash", "")
-    agents.add(home, "bee", "")
-    agents.add(home, "cat", f'config_dir = "{root / "shared"}"\n')
-    await start_gateway()
-    for name in ("ash", "bee", "cat"):
-        await push(home, name, "talk")
-    await wait_until(lambda: len(fake.ends) == 3)
-    by_agent = {s["agent"]: s["config_dir"] for s in fake.starts}
-    assert by_agent["ash"] == str(home.agents / "ash" / "claude")
-    assert by_agent["bee"] == str(home.agents / "bee" / "claude")
-    assert by_agent["cat"] == str(root / "shared")
+def test_an_agent_whose_installed_plugins_cant_be_listed_is_not_run_with_unknown_ones(home, root, fake):
+    ash = register(home, root)
+    ash.config_dir.mkdir()
+    (ash.config_dir / "fake_plugins.json").write_text("not json")
+    assert "plugin list" in agent(home, "ash", check=False).stderr
+    assert fake.starts == []
 
 
-async def test_an_agent_runs_with_exactly_the_plugins_its_manifest_declares_plus_hearths_own(
-        home, fake, root, start_gateway):
-    agent = register(home, "ash", root, lines=["[[plugin]]", 'id = "wanted@market"'])
-    install(agent, "wanted@market", "stray@market")
-    await start_gateway()
-
-    await push(home, "ash", "talk")
-    await wait_until(lambda: all_done(home))
-    (start,) = fake.starts
-    assert json.loads(start["settings"]) == {"enabledPlugins": {"wanted@market": True, "stray@market": False}}
-    assert any(d.endswith("hearth/plugin") for d in start["plugin_dirs"])
-    assert len(start["plugin_dirs"]) == 1
-
-
-async def test_a_declared_plugin_that_did_not_load_is_reported_in_status_and_to_the_agent(
-        home, fake, root, start_gateway):
-    plugin = root / "not-a-plugin"
-    plugin.mkdir()
-    agent = register(home, "ash", root, lines=["[[plugin]]", 'id = "missing@market"', "[[plugin]]",
-                                               f'dir = "{plugin}"'])
-    install(agent)
-    await start_gateway()
-
-    report = agent_status(await status(home), "ash")
-    by_label = {p["declared"]: p for p in report["plugins"]}
-    assert by_label["missing@market"]["loaded"] is False
-    assert "hearth agent install ash" in by_label["missing@market"]["detail"]
-    assert by_label[str(plugin)]["loaded"] is False and "plugin.json" in by_label[str(plugin)]["detail"]
-
-    await push(home, "ash", "talk")
-    await wait_until(lambda: all_done(home))
-    assert "missing@market" in fake.starts[0]["prompt"] and "not available" in fake.starts[0]["prompt"]
+def test_registering_reloading_and_removing_one_agent_leaves_another_agents_turn_alone(home, root, fake, keeper):
+    register(home, root)
+    keeper()
+    fake.set("hold")
+    fake.type(main_session(home), "a long job")
+    wait_until(fake.prompts, "the turn to start")
+    register(home, root, "wren")
+    main_session(home, "wren")
+    hearth(home, "agent", "reload", "wren")
+    main_session(home, "wren")
+    hearth(home, "agent", "remove", "wren")
+    quiet()
+    fake.unset("hold")
+    wait_until(lambda: fake.entries("turn-end"), "the turn to finish")
+    assert [s["source"] for s in fake.starts if s["agent"] == "ash"] == ["startup"]
 
 
-async def test_a_turn_whose_installed_plugins_cannot_be_listed_fails_instead_of_running_with_unknown_ones(
-        home, fake, root, start_gateway):
-    register(home, "ash", root)
-    await start_gateway(claude="/nonexistent/claude")
-    await push(home, "ash", "talk")
-    pending = await wait_until(lambda: _failed(home), what="the failed turn")
-    assert "claude plugin list" in pending["last_failure"]
-
-
-async def _failed(home):
-    found = [w for w in await wakes(home) if w["failures"]]
-    return found[0] if found else None
-
-
-async def test_installing_an_agents_plugins_adds_its_marketplaces_and_reports_what_failed(
-        home, fake, root):
-    agent = register(home, "ash", root, lines=[
-        "[[marketplace]]", 'source = "some/market"', "[[plugin]]", 'id = "good@market"', "[[plugin]]",
-        'id = "bad@market"'])
+def test_installing_an_agents_plugins_adds_its_marketplaces_and_reports_what_failed(home, root, fake):
+    ash = register(home, root, "ash", "[[marketplace]]", 'source = "some/market"', "[[plugin]]", 'id = "good@market"',
+                   "[[plugin]]", 'id = "bad@market"')
     fake.refuse_install("bad@market")
-
-    done = hearth_cli(home, "agent", "install", "ash", env={"HEARTH_CLAUDE": str(fake.path),
-                                                            "FAKE_CLAUDE_DIR": str(fake.dir)})
+    done = hearth(home, "agent", "install", "ash", check=False)
     assert done.returncode == 1
-    assert "good@market" in done.stdout and "installed good@market" in done.stdout
-    assert "bad@market: FAILED" in done.stdout
-    added = [json.loads(l) for l in (fake.dir / "marketplaces.jsonl").read_text().splitlines()]
-    assert [(m["source"], m["config"]) for m in added] == [("some/market", str(agent.config_dir))]
-    installed = json.loads((agent.config_dir / "fake_plugins.json").read_text())
-    assert [p["id"] for p in installed] == ["good@market"]
+    assert "installed good@market" in done.stdout and "bad@market: FAILED" in done.stdout
+    [added] = [json.loads(line) for line in (fake.dir / "marketplaces.jsonl").read_text().splitlines()]
+    assert added == {"source": "some/market", "config": str(ash.config_dir)}
+
+
+def test_install_sets_the_options_the_manifest_gives_each_plugin_and_reports_any_it_could_not(home, root, fake):
+    desk = root / "desk-plugin"
+    (desk / ".claude-plugin").mkdir(parents=True)
+    (desk / ".claude-plugin" / "plugin.json").write_text('{"name": "desk"}')
+    ash = register(home, root, "ash", "[[plugin]]", f'dir = "{desk}"', 'options = {home = "/desk"}',
+                   "[[plugin]]", 'id = "other@market"', 'options = {token_file = "/run/secret"}')
+    fake.refuse_configure("other@market")
+    done = hearth(home, "agent", "install", "ash", check=False)
+    assert done.returncode == 1
+    assert "desk-plugin: options set (home)" in done.stdout and "other@market: options FAILED" in done.stdout
+    settings = json.loads((ash.config_dir / "settings.json").read_text())
+    assert settings["pluginConfigs"]["desk@inline"]["options"] == {"home": "/desk"}
 
 
 @pytest.mark.parametrize("manifest, says", [
     ("colour = 'blue'", "unknown setting colour"),
-    ("turn_timeout = -1", "positive number"),
     ("model = 7", "model must be a string"),
     ("[env]\nA = 1", "env must be a table of strings"),
+    ("[env]\nCLAUDE_CONFIG_DIR = '/x'", "config_dir"),
     ("[[plugin]]\nid = 'noat'", "name@marketplace"),
     ("[[plugin]]\nid = 'a@b'\ndir = '/x'", "exactly one of dir or id"),
-    ("[[check]]\nname = 'c'\ncommand = 'true'", "needs an interval"),
-    ("[[check]]\nname = 'c'\ncommand = ''\ninterval = 5", "needs a command"),
-    ("[[check]]\nname = 'c'\ncommand = 'true'\ninterval = 5\n[[check]]\nname = 'c'\ncommand = 'true'\ninterval = 5",
-     "two checks are named c"),
+    ("[[plugin]]\nid = 'a@b'\noptions = {n = 3}", "options"),
+    ("permission_mode = 'yolo'", "permission_mode"),
+    ("claude_args = ['--permission-mode', 'plan']", "permission_mode"),
 ])
 def test_a_manifest_that_makes_no_sense_is_refused_and_registers_nothing(home, manifest, says):
-    done = hearth_cli(home, "agent", "add", "ash", "--manifest", "-", stdin=manifest)
+    done = hearth(home, "agent", "add", "ash", "--manifest", "-", stdin=manifest, check=False)
     assert done.returncode == 1 and says in done.stderr
     assert agents.names(home) == []
 
 
 def test_an_agent_name_that_could_escape_the_agents_directory_is_refused(home):
-    done = hearth_cli(home, "agent", "add", "../evil")
+    done = hearth(home, "agent", "add", "../evil", check=False)
     assert done.returncode == 1 and "not a usable agent name" in done.stderr
-    assert not (home.root / "evil").exists()
 
 
-# Permission mode (docs/primitives/AGENT.md) ------------------------------------------------------------
-
-async def test_an_agents_turns_are_permissive_unless_its_manifest_says_otherwise(home, fake, root, start_gateway):
-    from conftest import push, wait_until
-    register(home, "ash", root)
-    register(home, "wren", root, lines=['permission_mode = "acceptEdits"'])
-    await start_gateway()
-    await push(home, "ash", "a")
-    await push(home, "wren", "w")
-    await wait_until(lambda: len(fake.ends) == 2, what="both turns")
-    modes = {s["agent"]: s["argv"][s["argv"].index("--permission-mode") + 1] for s in fake.starts}
-    assert modes == {"ash": "bypassPermissions", "wren": "acceptEdits"}
+def test_with_no_hearth_home_and_no_home_directory_the_command_says_so(monkeypatch):
+    def no_home():
+        raise RuntimeError("Could not determine home directory.")
+    monkeypatch.setattr("pathlib.Path.home", staticmethod(no_home))
+    with pytest.raises(ConfigError, match="HEARTH_HOME"):
+        Home.from_env({})
 
 
-def test_a_session_opened_as_the_agent_runs_with_the_same_permission_mode(home, root):
-    from hearth import claude
-    agent = register(home, "ash", root, lines=['permission_mode = "dontAsk"'])
-    args = claude.launch_args(agent, "{}")
-    assert args[args.index("--permission-mode") + 1] == "dontAsk"
+def test_an_agent_never_waits_for_a_person_to_allow_something(home, root, fake):
+    register(home, root)
+    register(home, root, "wren", 'permission_mode = "dontAsk"')
+    agent(home, "ash")
+    agent(home, "wren")
+    assert [s["options"]["--permission-mode"] for s in fake.starts] == ["auto", "dontAsk"]
+    assert all(s["settings"]["permissions"]["denyInsteadOfPrompting"] is True for s in fake.starts)
 
 
-def test_a_permission_mode_is_named_once_and_must_be_one_claude_code_accepts(home, root):
-    import pytest
-    from hearth import agent as agents
-    for lines in (['permission_mode = "yolo"'], ['claude_args = ["--permission-mode", "plan"]'],
-                  ['claude_args = ["--dangerously-skip-permissions"]']):
-        with pytest.raises(agents.ManifestError, match="permission"):
-            agents.parse("x", root / "agent.toml", "\n".join(lines))
+def test_auto_mode_is_told_that_the_wake_command_is_how_an_agent_waits(home, root, fake):
+    register(home, root)
+    agent(home, "ash")
+    [told] = re.findall(r"^  (.* wake) --in ", "\n".join(fake.starts[0]["contexts"]), re.M)
+    rules = fake.starts[0]["settings"]["autoMode"]["allow"]
+    assert rules[0] == "$defaults" and f"`{told}`" in rules[1]

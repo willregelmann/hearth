@@ -1,5 +1,7 @@
 # A wake is persisted before it is acknowledged, and reaches the queue by push or by being polled
 
+The polling half, its third to fifth bullets, superseded by ADR-0027.
+
 ## Context and Problem Statement
 
 Two routes lead into a wake: a source pushes it, or Hearth polls the source. [ADR-0015](0015-hearth-names-neither-tapestry-nor-front-desk.md) decided there is no adapter. This record decides what both routes owe, so that one queue serves them. The previous design's host held its wakes in a source's own ledger and recovered them after a restart by asking that ledger what was still pending; with no ledger of the source's to lean on, Hearth must hold its own.

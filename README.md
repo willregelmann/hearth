@@ -1,53 +1,51 @@
 # Hearth
 
-Hearth is a gateway for [Claude Code](https://claude.com/claude-code) agents, and a Claude Code plugin that goes with it.
+Hearth keeps [Claude Code](https://claude.com/claude-code) agents running, each in one continuous conversation that you can join at any moment.
 
-The gateway is one long-running process. It knows which agents are registered, takes in wakes, and turns each wake into a Claude Code turn in the conversation it was for. The plugin is loaded into every session Hearth launches, and teaches the agent to wait by setting a wake instead of holding a turn open.
+Claude Code can run a session in the background, let you join and leave it, and start a turn in it when something happens. Hearth adds what that leaves out. When the session crashes or the machine restarts, Hearth brings it back as the same conversation. What the agent was to be told at some time, or by some other program, is written down first, so that it is shown late rather than lost. If the conversation can't be brought back, Hearth says so and doesn't start an empty one in its place.
 
-A wake is a promise. Hearth writes it down before it says it was accepted, runs it in exactly one conversation, never runs two turns in a conversation at once, never resumes a conversation a person has open, and counts the wake as done only when a turn that was shown it has finished. It survives a restart. Hearth is small on purpose: whatever else an agent needs, such as memory, a way to talk to people or a way to be woken by something, it gets from Claude Code plugins it declares and from sources that send wakes.
+Hearth is small on purpose: whatever else an agent needs, such as a memory or a way to talk to people, it gets from the Claude Code plugins its manifest declares.
 
 The map of what Hearth is, and what must always hold, is in [docs/](docs/INTENT.md).
 
 ## Install
 
-Hearth needs Python 3.11 or newer and Claude Code on the machine, and has no Python dependencies.
+Hearth needs Python 3.11 or newer and Claude Code, on macOS or Linux, and has no Python dependencies.
 
 ```
 pip install .
 ```
 
-This puts a `hearth` command on your path. Everything Hearth keeps is under `~/.hearth`, or under the directory `HEARTH_HOME` names. By default it finds `claude` on your path; to point it elsewhere, set `HEARTH_CLAUDE` or put `claude = "/path/to/claude"` in `config.toml` in Hearth's home.
+This puts two commands on your path: `agent`, for being with an agent, and `hearth`, for managing them. Everything Hearth keeps is under `~/.hearth`, or under the directory `HEARTH_HOME` names. It finds `claude` on your path; to point it elsewhere, set `HEARTH_CLAUDE`, or put `claude = "/path/to/claude"` in `config.toml` in Hearth's home.
 
-## Run the gateway
-
-```
-hearth gateway
-```
-
-It runs in the foreground, logs to standard error, and stops cleanly on SIGINT or SIGTERM. Keep it alive however you keep any service alive. Only one gateway runs for a home: a second refuses to start.
-
-## Register an agent
+## Start an agent
 
 ```
 hearth agent add ash --workdir ~/work/ash --model sonnet
+cd ~/work/ash && agent ash --here      # once: accept the trust prompt, and sign in with /login
+hearth keep                            # leave this running; see deploy/ for running it as a service
+agent ash                              # join it
 ```
 
-An agent is a name and a manifest, a TOML file at `agents/ash/agent.toml` in Hearth's home. `hearth agent add` writes it, from options or from a file (`--manifest file.toml`, or `-` for standard input). Edit the file, then `hearth agent reload ash`; a manifest that does not parse leaves the agent as it was and says so. `hearth agent remove ash` unregisters it and keeps its directory and its wakes.
+An agent has a configuration directory of its own, so it has to be signed in once, and Claude Code runs nothing in the background in a folder you haven't trusted. Both are yours to give, and Hearth never gives them for you.
 
-Every agent runs as the user the gateway runs as. Agents are told apart by their Claude Code configuration directory, working directory and environment, not by operating system boundaries: one agent can read another's files and credentials. If you need that boundary, put it around Hearth with separate users or containers.
-
-A configuration directory of its own has no login. Sign in once with `hearth session ash` and `/login`, or put credentials in the manifest's `[env]`.
+- `agent ash` joins the agent's main conversation, starting it if it isn't running. Leaving doesn't stop it.
+- `agent ash --here` opens another session as the agent in the folder you are in, beside the main one.
+- `agent ash --new` begins a new main conversation.
+- `hearth keep` keeps every registered agent's main conversation running, and tries less and less often when one won't start. It also starts a session again that nothing due can reach any more, or that you cleared, once nothing has happened in it for a while; if you had it open, join it again. The conversations don't depend on it: they go on while it is stopped. [deploy/](deploy/README.md) has files for running it under launchd and systemd.
 
 ### The manifest
 
+An agent is a name and a manifest, a TOML file at `agents/ash/agent.toml` in Hearth's home. `hearth agent add` writes it, from options or from a file (`--manifest file.toml`, or `-` for standard input). After editing it, run `hearth agent reload ash`, which brings the main conversation back with the manifest as it is now.
+
 ```toml
-workdir = "~/work/ash"          # where turns run; default: a directory of its own in Hearth's home
+workdir = "~/work/ash"          # where the main conversation works; default: a directory of its own in Hearth's home
 config_dir = "~/.claude"        # Claude Code's configuration directory; default: one of its own in Hearth's home
 model = "sonnet"                # optional
-turn_timeout = 1800             # seconds before a turn is killed, with everything it started
-claude_args = ["--permission-mode", "acceptEdits"]   # extra arguments for every run of claude
+permission_mode = "auto"        # any mode Claude Code accepts; this is the default
+claude_args = []                # extra arguments for every session
 
-[env]                           # extra environment for turns and checks
+[env]                           # extra environment for its sessions
 SOME_TOKEN = "..."
 
 [[marketplace]]                 # added before plugins are installed
@@ -58,80 +56,53 @@ id = "name@marketplace"
 
 [[plugin]]                      # a plugin loaded from a directory
 dir = "~/plugins/mine"
-
-[[check]]                       # see "Poll"
-name = "inbox"
-command = "my-inbox-check"
-interval = 60                   # seconds
-timeout = 30                    # seconds; default 60
+options = {name = "value"}      # what the plugin asks to be configured with
 ```
 
-An agent's plugins are exactly the ones its manifest declares, plus Hearth's own: any other plugin installed in its configuration directory is switched off for its turns. `hearth agent install ash` adds the marketplaces and installs the declared `id` plugins. A declared plugin that is missing or cannot load is shown in `hearth status` and named in the prompt of each turn; it is never silently absent.
+An agent's plugins are exactly the ones its manifest declares, plus Hearth's own. `hearth agent install ash` adds the marketplaces, installs the plugins and sets their options. One that is missing or can't load is shown by `hearth status`.
+
+`config_dir` is the directory Claude Code uses. For every directory but Claude Code's default, Hearth sets `CLAUDE_CONFIG_DIR` in every process it starts for the agent; for the default it leaves that unset, because setting it makes Claude Code look for its sign-in elsewhere. An agent is refused when `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` is on for it: that hides `CLAUDE_CONFIG_DIR` from its plugins, which would then act as you.
+
+A main conversation never waits for you to allow something: what would have been asked is refused. Auto mode needs a model that supports it. In the settings Hearth writes for its agents, auto mode is told that running `hearth wake` is how an agent waits; without that it refuses the command. In any other mode that would ask first, give the agent a rule of your own for it.
+
+All of a home's agents run as you. They are told apart by configuration and not by a boundary of the operating system: one can read another's files and credentials. If you need that boundary, give each its own user, as [deploy/](deploy/README.md) describes.
 
 ## Wakes
 
-A wake names an agent and a conversation, and carries a source label, a key, and optionally a note and a time before which it must not run. It carries no payload: the source's own plugin shows the agent what it is about.
-
-A conversation is a Claude Code session of one agent. Name it by session id, or by any other string: a name's first turn starts a fresh session, and from then on the name means that session.
-
-Wakes that are due for one conversation are shown together to one turn. If the turn fails, they stay pending and are tried again after a delay that doubles, up to a cap. Wakes that arrive during a turn run in the next one.
-
-### Push
+A wake is how something gets an agent's attention, now or later:
 
 ```
-hearth wake --agent ash --conversation build-watch --source ci --key run-4411 --note "the build went red"
-hearth wake --agent ash --conversation build-watch --in 30m --note "look at the build again"
-hearth wake list          # pending and running; --all for the rest
+hearth wake --agent ash --source ci --key run-4411 --note "the build went red"
+hearth wake --agent ash --in 30m --note "look at the build again"
+hearth wake list                # not yet done; --all for the rest; an agent sees only its own
 hearth wake cancel 12 --reason 'the deploy was rolled back'
 ```
 
-The gateway listens on `gateway.sock` in Hearth's home, which only its owner can read or write. The protocol is one JSON request and one JSON response, each ended by a newline, so anything on the machine can push without the `hearth` command:
+It carries a source label, a key and a note, and no payload: the source's own tools show the agent what it is about. It is accepted whether or not anything is running, and it is written down before the command says so. A key already accepted from that source for that agent raises nothing again, so a source can retry safely.
 
-```
-{"op": "wake", "agent": "ash", "conversation": "build-watch", "source": "ci", "key": "run-4411", "note": "the build went red"}
-{"ok": true, "id": 12, "duplicate": false, "state": "pending", "conversation": "build-watch", "not_before": null}
-```
-
-`delay` (seconds) or `not_before` (epoch seconds) hold a wake back. A key the gateway has already accepted from that source for that agent is acknowledged with `"duplicate": true` and raises nothing, however long ago, so a source can retry safely. A request that can't be honoured gets `{"ok": false, "error": "..."}`. The other operations are `wake.list`, `wake.cancel`, `agent.reload`, `agent.list` and `status`.
-
-### Poll
-
-A source that doesn't push is polled. A check is a command and an interval in the manifest; Hearth runs it in the agent's working directory with the agent's environment, nothing on standard input, and a timeout. A check prints zero or more lines, each a JSON object naming a conversation and a key, with an optional note:
-
-```
-{"conversation": "inbox", "key": "mail-1031", "note": "Ada wrote about the invoice"}
-```
-
-Each line is a wake whose source is the check's name. Checks are edge-triggered: a key raises a wake when it appears and was absent from the check's previous output, and never while a wake with that key is still pending or running. What a check last printed is kept, so a restart raises nothing again. A check that exits non-zero, times out or prints a line it can't read raises nothing and is shown as failed in `hearth status`; it is never taken for "nothing to do". The previous keys are kept, so a check that recovers does not raise everything again.
+When a wake is due, it starts a turn in the conversation it is for, or joins the turn under way there. A wake an agent sets is for the conversation that set it, or for the main one if that is no longer running. It is done only when a turn that was shown it has finished. If the turn fails or the session dies, the wake is shown again later, and says that it may have been seen before. After a failed turn the agent is given no other until a while has passed, longer with each failure in a row.
 
 ## The plugin
 
-The plugin ships inside the package and is passed to every session Hearth launches, so it needs no install step. `hearth plugin-dir` prints where it is, for loading into a session you start yourself with `claude --plugin-dir`.
+Hearth's plugin ships inside the package and is loaded into every session Hearth starts. It tells the agent who it is, how to wait and which wakes it has pending, it records how turns end, and its monitor signals the session when something is due. `/hearth:wake`, `/hearth:status` and `/hearth:agents` run the `hearth` command.
 
-- When a session starts, a hook records it as open (unless it is a turn the gateway is running) and tells the agent that Hearth exists, its agent name, this conversation's id, and how to wait: set a wake for this conversation and end the turn. When the session ends, the hook clears the record. A record counts only while its process is alive.
-- `/hearth:wake` sets a wake for this conversation, `/hearth:status` shows status, and `/hearth:agents` lists the agents. Each runs the `hearth` command.
+Any plugin can tell an agent's main conversation from its others: a session is the main one when `AGENT_MAIN_SESSION` in its environment is its own session id. A session opened from inside the main one can inherit the variable, and then it names the other.
 
-Hearth defers a wake for a conversation that a live session has open, and runs it once the session closes. It knows about sessions that load the plugin, which is every session Hearth launches, including `hearth session ash`, which opens an interactive Claude Code session as the agent with the configuration directory, environment and plugins its turns use. `hearth agent install` also writes Hearth's session hooks into the agent's configuration directory, so a session started there with plain `claude` is seen too; a configuration directory that hasn't been installed since this release isn't.
+What Hearth passes on from someone is marked as theirs: `<said by="NAME" id="ID">words</said>`, or `<said self id="ID">words</said>` for what the agent wrote itself.
 
 ## Status
 
+`hearth status` shows, for each agent, whether its main conversation is running and can be reached and if not why, the sessions beside it, its plugins, the wakes it is owed and what each is waiting for, and its recent turns. `--json` is for scripts. What was said is never shown.
+
+## Telemetry
+
+Install `hearth[otel]` and set the standard OpenTelemetry variables for `hearth keep`; with none set, Hearth exports nothing.
+
 ```
-hearth status          # for a person
-hearth status --json   # for a script
+OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318   # OTLP over HTTP/protobuf
 ```
 
-When the gateway started; per agent, its declared plugins and whether each loaded, its checks with when each last ran and how it last failed, its live turns, its open sessions, its pending wakes with when each is tried next and why it is waiting, and its recent turns. Turns are recorded as agent, conversation, session, what woke them, when they started and ended, and how they ended. Prompt and reply text are never written down.
-
-## What Hearth deliberately does not do
-
-- It does not keep memory, an agent's account of itself, or a list of what an agent owes. Declare a plugin that does.
-- It does not talk to people or to other agents. Declare a plugin that does, and have its source push or be polled.
-- It does not deliver an agent's reply anywhere. A woken turn is told that its reply text goes to no one.
-- It does not isolate agents from each other beyond giving each its own configuration directory.
-- It does not provision users, need root, or manage the service it runs as.
-- It does not know of any particular source of wakes. There is no adapter and no listener for a source: it pushes, or it is polled.
-- It does not see a session that was started without the plugin.
-- It has no web interface. `hearth status --json` is what one would read.
+It exports a `hearth.turn` span for each turn, linked to the trace each wake was raised in (`hearth wake` records any `TRACEPARENT` it runs under), and measurements of whether each main conversation is running and can be reached, how its starts and turns went, and how late wakes were shown. No prompt, reply or note is ever exported. To join these with Claude Code's own telemetry, use `session.id` and `prompt.id`; an agent whose manifest turns that on also carries `hearth.agent`.
 
 ## Development
 
@@ -139,31 +110,4 @@ When the gateway started; per agent, its declared plugins and whether each loade
 uv run --extra dev pytest
 ```
 
-The tests fake only the `claude` program and the clock. Everything else is the real gateway, its real socket and its real command.
-
-## Telemetry
-
-Install `hearth[otel]` and set the standard OpenTelemetry variables; with none set, Hearth exports nothing.
-
-```
-OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318   # OTLP over HTTP/protobuf
-OTEL_SERVICE_NAME=hearth                            # the gateway's own name (default "hearth")
-CLAUDE_CODE_ENABLE_TELEMETRY=1                      # and Claude Code's, for what happens inside a turn
-```
-
-**Spans:**
-- `hearth.wake` when a wake is accepted, a child of the raiser's trace if the push carried one (`hearth wake` sends any `TRACEPARENT` it runs under);
-- `hearth.turn` for each turn, linked to every wake it delivered, even across a restart;
-- `hearth.check` for each check run.
-
-**Measurements:**
-- `hearth.wakes.accepted`;
-- `hearth.wakes.waiting`, by why each waits: `due`, `not_due`, `deferred`, `retrying` or `running`;
-- `hearth.wake.delay`;
-- `hearth.turns` and `hearth.turn.duration`, by outcome;
-- `hearth.checks`;
-- `hearth.sessions.open`.
-
-**Joining Claude Code's telemetry:** each turn's Claude Code gets the turn's `TRACEPARENT`, plus `hearth.agent`, `hearth.conversation` and `hearth.turn.id` as resource attributes.
-
-**Privacy:** no prompt, reply, wake note or check output is ever exported. `hearth status` shows which signals are on, and any problem.
+The tests fake only the `claude` program (`tests/fake_claude.py`). The keeper, the store, the hooks, the monitor and the commands are the real ones.

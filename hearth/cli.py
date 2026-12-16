@@ -1,29 +1,27 @@
-"""The ``hearth`` command (docs/interfaces/COMMANDS.md)."""
+"""The ``hearth`` command, and the ``agent`` command that joins one (docs/interfaces/COMMANDS.md)."""
 import argparse
-import asyncio
 import json
 import logging
 import os
 import re
+import signal
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from datetime import datetime
-from typing import Optional
 
 from hearth import agent as agents
-from hearth import claude, client, conversation, gateway, hook
-from hearth.db import connect
+from hearth import deliver, hook, keep, status, wake
+from hearth.claude import PLUGIN_DIR, Claude, ClaudeError
+from hearth.db import opened, transaction
 from hearth.home import ConfigError, Home
-
-EX_UNAVAILABLE = 3
+from hearth.telemetry import Telemetry
 
 
 class CommandError(Exception):
-    def __init__(self, message: str, code: int = 1):
-        super().__init__(message)
-        self.code = code
+    pass
 
 
 _DELAY = re.compile(r"(\d+(?:\.\d+)?)([smhd])")
@@ -56,48 +54,20 @@ def parse_time(text: str) -> float:
         raise CommandError(f"cannot read {text!r} as a time: use ISO 8601, such as 2026-01-31T09:00:00Z") from None
 
 
-def _ask(home: Home, payload: dict) -> dict:
-    """A request to the gateway, whose refusal is an error."""
-    try:
-        response = client.request(home, payload)
-    except client.GatewayUnavailable as exc:
-        raise CommandError(str(exc), EX_UNAVAILABLE) from exc
-    if not response.get("ok"):
-        raise CommandError(response.get("error", "the gateway refused the request"))
-    return response
-
-
-def _notify(home: Home, agent: Optional[str]) -> str:
-    """Tell a running gateway an agent changed. Returns a line about what happened."""
-    try:
-        response = client.request(home, {"op": "agent.reload", **({"agent": agent} if agent else {})})
-    except client.GatewayUnavailable:
-        return "the gateway is not running; it reads manifests when it starts"
-    if not response.get("ok"):
-        return f"the gateway could not apply it: {response.get('error')}"
-    return "the gateway has applied it"
-
-
-def _stamp(t: Optional[float]) -> str:
-    return "-" if t is None else time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(t))
-
-
-def _ago(now: float, t: Optional[float]) -> str:
-    if t is None:
-        return "never"
-    s = max(0, int(now - t))
-    return f"{s}s ago" if s < 120 else f"{s // 60}m ago" if s < 7200 else f"{s // 3600}h ago"
-
-
 # Commands ------------------------------------------------------------------------------------------
 
-def cmd_gateway(args, home: Home) -> int:
+def cmd_keep(args, home: Home) -> int:
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    stop = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
+    telemetry = Telemetry.from_env()
     try:
-        home.config()
-        asyncio.run(gateway.serve(home))
-    except (gateway.GatewayError, ConfigError) as exc:
-        raise CommandError(str(exc)) from exc
+        keep.Keeper(home, home.config(), telemetry=telemetry).run(stop)
+    except BlockingIOError:
+        raise CommandError(f"another hearth keep is running for {home.root}") from None
+    finally:
+        telemetry.shutdown()
     return 0
 
 
@@ -108,14 +78,16 @@ def cmd_agent_add(args, home: Home) -> int:
         text = agents.render_default(workdir=args.workdir, config_dir=args.config_dir, model=args.model)
     agent = agents.add(home, args.name, text)
     print(f"registered {agent.name} ({agent.manifest})")
-    print(_notify(home, agent.name))
+    if not keep.is_kept(home):
+        print("hearth keep is not running, so nothing keeps its main conversation going yet")
     return 0
 
 
 def cmd_agent_remove(args, home: Home) -> int:
+    agent = agents.load(home, args.name)
     agents.remove(home, args.name)
-    print(f"removed {args.name}; its directory and sessions are kept, and so are its wakes")
-    print(_notify(home, args.name))
+    keep.Keeper(home, home.config()).put_down(agent)
+    print(f"removed {args.name} and stopped its main conversation; its directory, conversations and wakes are kept")
     return 0
 
 
@@ -139,16 +111,17 @@ def cmd_agent_list(args, home: Home) -> int:
 
 
 def cmd_agent_reload(args, home: Home) -> int:
-    for name in [args.name] if args.name else agents.names(home):
-        agents.load(home, name)
-    print(_notify(home, args.name))
+    """A session keeps the options it was started with, so a manifest applies by bringing it back."""
+    agent = agents.load(home, args.name)
+    session_id = keep.Keeper(home, home.config()).restart(agent)
+    print(f"{agent.name}'s main conversation is running with its manifest as it is now ({session_id})")
     return 0
 
 
 def cmd_agent_install(args, home: Home) -> int:
     agent = agents.load(home, args.name)
-    claude_path = claude.program(home.config().claude)
-    env = agent.environment(home, turn=False)
+    claude = Claude(agent, home, home.config())
+    claude_path, env = claude.program, claude.env
     agent.prepare()
     failed = 0
 
@@ -202,162 +175,108 @@ def cmd_agent_install(args, home: Home) -> int:
             failed += 1
             reason = (done.stderr or done.stdout).strip().splitlines()[-1:] or [f"exited {done.returncode}"]
             print(f"plugin {plugin.label}: options FAILED: {reason[0]}")
-    try:
-        print(f"session hooks: written to {agents.write_session_hooks(agent, home)}")
-    except agents.ManifestError as exc:
-        failed += 1
-        print(f"session hooks: FAILED: {exc}")
-    print(_notify(home, agent.name))
     return 1 if failed else 0
 
 
-def cmd_session(args, home: Home) -> int:
-    agent = agents.load(home, args.agent)
-    claude_path = claude.program(home.config().claude)
-    env = agent.environment(home, turn=False)
-    try:
-        installed = agents.installed_plugins(claude_path, env)
-    except RuntimeError as exc:
-        raise CommandError(str(exc)) from exc
-    argv = [claude_path, *claude.launch_args(agent, agents.plugin_settings(agent, installed))]
-    if args.resume:
-        home.ensure()
-        session = conversation.lookup(connect(home.db), agent.name, args.resume)
-        if session is None:
-            raise CommandError(f"{args.resume!r} is not a session of {agent.name} and names none yet")
-        argv += ["--resume", session]
-    rest = args.claude_args[1:] if args.claude_args[:1] == ["--"] else args.claude_args
-    argv += rest
-    agent.prepare()
-    try:
-        os.chdir(agent.workdir)
-        os.execvpe(claude_path, argv, env)
-    except OSError as exc:
-        raise CommandError(f"could not start {claude_path}: {exc.strerror or exc}") from exc
-    return 0
-
-
 def cmd_wake(args, home: Home) -> int:
+    me = os.environ.get("HEARTH_AGENT")
     if args.action == "list":
         return _wake_list(args, home)
     if args.action == "cancel":
-        if args.id is None:
-            raise CommandError("say which wake to cancel: hearth wake cancel ID --reason '...'")
-        if not args.reason:
-            raise CommandError("say why it is cancelled: hearth wake cancel ID --reason '...'")
-        payload = {"op": "wake.cancel", "id": args.id, "reason": args.reason}
-        if os.environ.get("HEARTH_AGENT"):
-            payload["agent"] = os.environ["HEARTH_AGENT"]
-        response = _ask(home, payload)
-        print(f"cancelled wake {response['id']}")
+        if args.id is None or not args.reason:
+            raise CommandError("say which wake to cancel, and why: hearth wake cancel ID --reason '...'")
+        with opened(home) as conn, transaction(conn):
+            wake.cancel(conn, args.id, time.time(), reason=args.reason, by=me or "operator", agent=me)
+        print(f"cancelled wake {args.id}")
         return 0
-    agent = args.agent or os.environ.get("HEARTH_AGENT")
+    agent = args.agent or me
     if not agent:
         raise CommandError("which agent? give --agent, or run this inside one of Hearth's sessions")
-    ref = args.conversation or os.environ.get("HEARTH_CONVERSATION") or os.environ.get("CLAUDE_CODE_SESSION_ID")
-    if not ref:
-        raise CommandError("which conversation? give --conversation (a session id or a name)")
-    payload = {"op": "wake", "agent": agent, "conversation": ref, "source": args.source,
-               "key": args.key or str(uuid.uuid4())}
-    if args.note:
-        payload["note"] = args.note
-    if os.environ.get("TRACEPARENT"):
-        payload["traceparent"] = os.environ["TRACEPARENT"]
+    if not agents.exists(home, agent):
+        raise CommandError(f"no agent {agent} is registered")
     if args.delay and args.at:
         raise CommandError("give --in or --at, not both")
-    if args.delay:
-        payload["delay"] = parse_delay(args.delay)
-    if args.at:
-        payload["not_before"] = parse_time(args.at)
-    response = _ask(home, payload)
-    when = f", not before {_stamp(response['not_before'])}" if response.get("not_before") else ""
-    if response["duplicate"]:
-        print(f"already accepted as wake {response['id']} ({response['state']}); nothing new was raised")
+    now, key = time.time(), args.key or str(uuid.uuid4())
+    not_before = now + parse_delay(args.delay) if args.delay else parse_time(args.at) if args.at else None
+    session_id = args.session or (os.environ.get("CLAUDE_CODE_SESSION_ID") if agent == me else None)
+    source, traceparent = args.source or me or "cli", os.environ.get("TRACEPARENT", "")
+    wake.check_fields(source, key, args.note)
+    with opened(home) as conn, transaction(conn):
+        wake_id, duplicate = wake.accept(
+            conn, agent=agent, session_id=session_id, source=source, key=key, idem=key, note=args.note,
+            raised_by=me, not_before=not_before, now=now,
+            traceparent=traceparent if wake.TRACEPARENT_RE.match(traceparent) else None)
+    if duplicate:
+        print(f"already accepted as wake {wake_id}; nothing new was raised")
     else:
-        print(f"accepted wake {response['id']} for {agent} in {response['conversation']}{when}")
+        print(f"accepted wake {wake_id} for {agent}" + (f", not before {deliver.stamp(not_before)}" if not_before else ""))
     return 0
 
 
 def _wake_list(args, home: Home) -> int:
-    payload: dict = {"op": "wake.list"}
-    if args.agent:
-        payload["agent"] = args.agent
-    if args.all:
-        payload["states"] = "all"
-    wakes = _ask(home, payload)["wakes"]
+    me = os.environ.get("HEARTH_AGENT")
+    if me and args.agent not in (None, me):
+        raise CommandError(f"an agent lists only its own wakes, and this is a session of {me}")
+    with opened(home) as conn:
+        wakes = [dict(w) for w in wake.listing(conn, agent=args.agent or me, **({"states": wake.STATES} if args.all else {}))]
     if args.json:
         print(json.dumps(wakes, indent=2))
         return 0
     if not wakes:
         print("no wakes")
     for w in wakes:
-        line = f"{w['id']:>5}  {w['state']:<8} {w['agent']}/{w['conversation']}  {w['source']}  {w['key']}"
-        if w["note"]:
-            line += f"  {w['note']!r}"
-        if w["state"] == "canceled" and w.get("cancel_reason"):
+        line = f"{w['id']:>5}  {w['state']:<8} {w['agent']}  {w['source']}  {w['key']}  set by {w['raised_by'] or w['source']}"
+        if w["not_before"]:
+            line += f"  not before {deliver.stamp(w['not_before'])}"
+        if w["cancel_reason"]:
             line += f"  cancelled by {w['canceled_by']}: {w['cancel_reason']!r}"
-        if w["state"] == "pending":
-            line += f"  next try {_stamp(w['next_try'])}" if w["next_try"] else "  due now"
-            if w["deferred"]:
-                line += "  (open in a live session: deferred)"
-            if w["failures"]:
-                line += f"  (failed {w['failures']}x: {w['last_failure']})"
-        print(line)
+        print(line + deliver.note(w))
     return 0
 
 
 def cmd_status(args, home: Home) -> int:
-    status = _ask(home, {"op": "status"})
-    if args.json:
-        print(json.dumps(status, indent=2))
-        return 0
-    now = status["now"]
-    print(f"gateway pid {status['pid']}, started {_stamp(status['started'])} ({_ago(now, status['started'])})")
-    if not status["agents"]:
-        print("no agents are registered")
-    for a in status["agents"]:
-        print(f"\nagent {a['name']}" + (f"  {a['manifest']}" if a.get("manifest") else ""))
-        if a.get("error"):
-            print(f"  manifest problem: {a['error']}")
-        for p in a.get("plugins", []):
-            print(f"  plugin {p['declared']}: " + ("loaded" if p["loaded"] else f"NOT LOADED: {p['detail']}"))
-        for c in a.get("checks", []):
-            state = ("never run" if c["last_run"] is None else
-                     "ok" if c["last_ok"] else f"FAILED {_ago(now, c['last_error_at'])}: {c['last_error']}")
-            print(f"  check {c['name']} every {c['interval']:g}s, last run {_ago(now, c['last_run'])}: {state}")
-        for t in a.get("live_turns", []):
-            print(f"  turn running in {t['conversation']} since {_ago(now, t['started'])} ({t['source']})")
-        for s in a.get("open_sessions", []):
-            print(f"  session open: {s['session']} (pid {s['pid']})")
-        for w in a.get("wakes", []):
-            extra = (" deferred: open in a live session" if w["deferred"] else
-                     f" next try {_stamp(w['next_try'])}" if w["next_try"] else "")
-            if w["failures"]:
-                extra += f" failed {w['failures']}x: {w['last_failure']}"
-            print(f"  wake {w['id']} {w['state']} {w['conversation']} from {w['source']}{extra}")
-        for t in a.get("recent_turns", []):
-            detail = f": {t['detail']}" if t["detail"] else ""
-            print(f"  turn {t['id']} {t['outcome']} in {t['conversation']} from {t['source']}, "
-                  f"{_ago(now, t['started'])}{detail}")
+    report = status.report(home, home.config(), time.time())
+    print(json.dumps(report, indent=2) if args.json else status.render(report))
     return 0
 
 
 def cmd_plugin_dir(args, home: Home) -> int:
-    print(claude.PLUGIN_DIR)
+    print(PLUGIN_DIR)
     return 0
 
 
 def cmd_hook(args, home: Home) -> int:
-    return hook.run(args.event, sys.stdin.read(), record_only=args.record_only)
+    return hook.run(sys.stdin.read(), os.environ)
+
+
+def cmd_watch(args, home: Home) -> int:
+    deliver.watch(home, home.config(), os.environ, lambda line: print(line, flush=True))
+    return 0
+
+
+def cmd_join(args, home: Home) -> int:
+    agent, config = agents.load(home, args.name), home.config()
+    claude = Claude(agent, home, config)
+    if args.here:
+        agent.prepare()
+        claude.interactive(claude.options(main=False))
+    keeper = keep.Keeper(home, config)
+    session_id = keeper.restart(agent, anew=True) if args.new else keeper.bring_up(agent)
+    jobs = claude.job_ids(session_id)
+    if not jobs:
+        raise CommandError(f"{agent.name}'s main conversation is open in a terminal of its own, not in the "
+                           "background, so it can't be joined from here")
+    claude.attach(jobs[0])
+    return 0
 
 
 # Parser --------------------------------------------------------------------------------------------
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="hearth", description="A gateway that turns wakes into Claude Code turns.")
+    p = argparse.ArgumentParser(prog="hearth", description="Keeps Claude Code agents running, each in one conversation.")
     sub = p.add_subparsers(dest="command", required=True, metavar="command")
 
-    sub.add_parser("gateway", help="run the gateway in the foreground").set_defaults(fn=cmd_gateway)
+    sub.add_parser("keep", help="keep every agent's main conversation running, in the foreground").set_defaults(fn=cmd_keep)
 
     agent_p = sub.add_parser("agent", help="register and manage agents")
     asub = agent_p.add_subparsers(dest="agent_command", required=True, metavar="action")
@@ -374,25 +293,20 @@ def build_parser() -> argparse.ArgumentParser:
     ls = asub.add_parser("list", help="list the registered agents")
     ls.add_argument("--json", action="store_true")
     ls.set_defaults(fn=cmd_agent_list)
-    rl = asub.add_parser("reload", help="re-read a manifest, or every manifest")
-    rl.add_argument("name", nargs="?")
+    rl = asub.add_parser("reload", help="restart an agent's main conversation with its manifest as it is now")
+    rl.add_argument("name")
     rl.set_defaults(fn=cmd_agent_reload)
     ins = asub.add_parser("install", help="install an agent's declared plugins")
     ins.add_argument("name")
     ins.set_defaults(fn=cmd_agent_install)
 
-    ses = sub.add_parser("session", help="open an interactive Claude Code session as an agent")
-    ses.add_argument("agent")
-    ses.add_argument("--resume", metavar="SESSION_OR_NAME", help="resume a conversation of the agent")
-    ses.add_argument("claude_args", nargs=argparse.REMAINDER, help="more arguments for claude, after --")
-    ses.set_defaults(fn=cmd_session)
-
     wk = sub.add_parser("wake", help="raise a wake, or: wake list, wake cancel ID")
     wk.add_argument("action", nargs="?", choices=["list", "cancel"])
     wk.add_argument("id", nargs="?", type=int)
     wk.add_argument("--agent", help="default: $HEARTH_AGENT")
-    wk.add_argument("--conversation", help="a session id or a name; default: the conversation you are in")
-    wk.add_argument("--source", default="cli", help="the label the wake carries")
+    wk.add_argument("--session", help="the id of the session it is for; default: yours when you are waking "
+                                       "yourself, otherwise the agent's main conversation")
+    wk.add_argument("--source", help="the label the wake carries; default: your name, or cli")
     wk.add_argument("--key", help="what makes this wake the same wake if it is raised again")
     wk.add_argument("--note")
     wk.add_argument("--reason", help="with cancel: why the wake is no longer wanted")
@@ -402,30 +316,42 @@ def build_parser() -> argparse.ArgumentParser:
     wk.add_argument("--json", action="store_true", help="with list: JSON")
     wk.set_defaults(fn=cmd_wake)
 
-    st = sub.add_parser("status", help="show what the gateway is doing")
+    st = sub.add_parser("status", help="show each agent, what it is doing and what is wrong")
     st.add_argument("--json", action="store_true")
     st.set_defaults(fn=cmd_status)
 
     sub.add_parser("plugin-dir", help="print where Hearth's Claude Code plugin is").set_defaults(fn=cmd_plugin_dir)
 
-    hk = sub.add_parser("hook", help="run by the plugin's hooks")
-    hk.add_argument("event", choices=["session-start", "session-end"])
-    hk.add_argument("--record-only", action="store_true",
-                    help="record the session and tell it nothing: the copy installed in an agent's configuration directory")
-    hk.set_defaults(fn=cmd_hook)
+    sub.add_parser("hook", help="run by the plugin's hooks").set_defaults(fn=cmd_hook)
+    sub.add_parser("watch", help="run by the plugin's monitor").set_defaults(fn=cmd_watch)
     return p
 
 
-def main(argv=None) -> int:
-    args = build_parser().parse_args(argv)
+def build_join_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="agent", description="Join an agent's main conversation. Leaving doesn't stop it.")
+    p.add_argument("name")
+    how = p.add_mutually_exclusive_group()
+    how.add_argument("--here", action="store_true",
+                     help="open another session as the agent in this folder, beside the main one")
+    how.add_argument("--new", action="store_true", help="begin a new main conversation and join that")
+    p.set_defaults(fn=cmd_join)
+    return p
+
+
+def _run(parser: argparse.ArgumentParser, argv) -> int:
+    args = parser.parse_args(argv)
     try:
         return args.fn(args, Home.from_env())
-    except CommandError as exc:
-        print(f"hearth: {exc}", file=sys.stderr)
-        return exc.code
-    except (agents.ManifestError, conversation.ConversationError, ConfigError) as exc:
-        print(f"hearth: {exc}", file=sys.stderr)
-        return 1
+    except (CommandError, agents.ManifestError, ConfigError, ClaudeError, keep.NotKept, wake.WakeError) as exc:
+        print(f"{parser.prog}: {exc}", file=sys.stderr)
     except OSError as exc:
-        print(f"hearth: {exc.strerror or exc}", file=sys.stderr)
-        return 1
+        print(f"{parser.prog}: {exc.filename + ': ' if exc.filename else ''}{exc.strerror or exc}", file=sys.stderr)
+    return 1
+
+
+def main(argv=None) -> int:
+    return _run(build_parser(), argv)
+
+
+def join(argv=None) -> int:
+    return _run(build_join_parser(), argv)

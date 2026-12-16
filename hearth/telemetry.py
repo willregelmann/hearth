@@ -1,20 +1,20 @@
-"""Telemetry: what the gateway exports about itself through OpenTelemetry (docs/interfaces/TELEMETRY.md).
+"""Telemetry: what the keeper exports through OpenTelemetry (docs/interfaces/TELEMETRY.md).
 
 Configured only by the standard OTEL_* variables. When none of them asks for anything, every call here
 does nothing and Hearth behaves exactly as without it. When they ask and it can't be produced (the SDK
-isn't installed, an exporter is unknown), ``problem`` says why, for status and the log.
+isn't installed, an exporter is unknown), that is logged as an error.
 
-The SDK exports on threads of its own, so nothing in the gateway waits on a collector, and shutting down
-waits for it only for a bounded time. Nothing here is ever given a prompt, a reply, a wake's note or a
-check's output, so none of them can be exported.
+The SDK exports on threads of its own, so nothing waits on a collector, and shutting down waits for it
+only for a bounded time. Nothing here is ever given a prompt, a reply or a wake's note, so none of them
+can be exported.
 """
 from __future__ import annotations
 
 import logging
 import os
 import threading
+import sqlite3
 import urllib.parse
-from dataclasses import dataclass, field
 from typing import Callable, Mapping, Optional
 
 log = logging.getLogger("hearth")
@@ -22,7 +22,6 @@ log = logging.getLogger("hearth")
 SIGNALS = ("traces", "metrics", "logs")
 SHUTDOWN_S = 5.0
 DEFAULT_SERVICE = "hearth"
-CLAUDE_SERVICE = "claude-code"
 
 
 def requested(env: Mapping[str, str]) -> dict:
@@ -45,71 +44,24 @@ def asks_for_telemetry(env: Mapping[str, str]) -> bool:
     return any(requested(env).values()) or env.get("CLAUDE_CODE_ENABLE_TELEMETRY", "") not in ("", "0", "false")
 
 
-def _encode(value: str) -> str:
-    return urllib.parse.quote(value, safe="")
-
-
-def claude_env(env: dict, *, agent: str, conversation: str, turn_id: int, traceparent: Optional[str],
-               gateway_service: str) -> None:
-    """Give Claude Code's own telemetry for a turn the turn's identity and trace context. Only when the
-    environment asks for telemetry at all; otherwise the turn's environment is left exactly as it was."""
+def identity(env: Mapping[str, str], agent: str) -> dict:
+    """What tells Claude Code's own telemetry for this agent from another's. Nothing, unless ``env`` asks for
+    telemetry at all."""
     if not asks_for_telemetry(env):
-        return
-    mine = f"hearth.agent={_encode(agent)},hearth.conversation={_encode(conversation)},hearth.turn.id={turn_id}"
+        return {}
+    mine = f"hearth.agent={urllib.parse.quote(agent, safe='')}"
     given = env.get("OTEL_RESOURCE_ATTRIBUTES", "").strip().strip(",")
-    env["OTEL_RESOURCE_ATTRIBUTES"] = f"{given},{mine}" if given else mine
-    # A service name inherited from the gateway would make every turn look like the gateway.
-    if env.get("OTEL_SERVICE_NAME", gateway_service) == gateway_service:
-        env["OTEL_SERVICE_NAME"] = CLAUDE_SERVICE
-    if traceparent:
-        env["TRACEPARENT"] = traceparent
-    else:
-        env.pop("TRACEPARENT", None)
-
-
-@dataclass
-class WakeSpan:
-    """The span of a wake being accepted. ``traceparent`` is what the wake carries, so the turn that
-    delivers it can link to it after any restart."""
-    traceparent: Optional[str] = None
-    _span: object = None
-
-    def accepted(self, wake_id: int, duplicate: bool) -> None:
-        if self._span is not None:
-            self._span.set_attribute("hearth.wake.id", wake_id)
-            self._span.set_attribute("hearth.wake.duplicate", duplicate)
-            self._span.end()
-
-
-@dataclass
-class TurnSpan:
-    traceparent: Optional[str] = None
-    _end: Callable = field(default=lambda *a, **k: None)
-
-    def end(self, outcome: str, detail: str, session_id: Optional[str], duration: float) -> None:
-        self._end(outcome, detail, session_id, duration)
-
-
-@dataclass
-class CheckSpan:
-    traceparent: Optional[str] = None
-    _end: Callable = field(default=lambda *a, **k: None)
-
-    def end(self, ok: bool, raised: int, duration: float, error: Optional[str] = None) -> None:
-        self._end(ok, raised, duration, error)
+    return {"OTEL_RESOURCE_ATTRIBUTES": f"{given},{mine}" if given else mine}
 
 
 class Telemetry:
-    """The gateway's telemetry. Made with no providers, it does nothing."""
+    """The keeper's telemetry. Made with no providers, it does nothing."""
 
     def __init__(self, *, tracer_provider=None, meter_provider=None, logger_provider=None,
-                 problem: Optional[str] = None, service: str = DEFAULT_SERVICE):
+                 problem: Optional[str] = None):
         self.problem = problem
-        self.service = service
         self._providers = [p for p in (tracer_provider, meter_provider, logger_provider) if p is not None]
-        self._signals = {"traces": tracer_provider is not None, "metrics": meter_provider is not None,
-                         "logs": logger_provider is not None}
-        self._state: Optional[Callable[[], dict]] = None
+        self._state: Callable[[], dict] = lambda: {"running": {}, "waiting": {}}
         self._log_handler = None
         self._tracer = tracer_provider.get_tracer("hearth") if tracer_provider is not None else None
         if tracer_provider is not None:
@@ -119,17 +71,16 @@ class Telemetry:
         self._meter = meter_provider.get_meter("hearth") if meter_provider is not None else None
         if self._meter is not None:
             m = self._meter
-            self._accepted = m.create_counter("hearth.wakes.accepted", unit="{wake}",
-                                              description="Wakes accepted, by source and route")
             self._delay = m.create_histogram("hearth.wake.delay", unit="s",
-                                             description="How long after it was due a wake reached a turn")
+                                             description="How long after it was due a wake was shown to a turn")
             self._turns = m.create_counter("hearth.turns", unit="{turn}", description="Turns, by outcome")
             self._duration = m.create_histogram("hearth.turn.duration", unit="s", description="How long turns took")
-            self._checks = m.create_counter("hearth.checks", unit="{run}", description="Check runs, by outcome")
-            m.create_observable_gauge("hearth.wakes.waiting", callbacks=[self._observe_waiting], unit="{wake}",
-                                      description="Wakes not yet done, by why they wait")
-            m.create_observable_gauge("hearth.sessions.open", callbacks=[self._observe_sessions], unit="{session}",
-                                      description="Sessions a person has open")
+            self._starts = m.create_counter("hearth.main.starts", unit="{try}",
+                                            description="Tries at starting a main conversation, by outcome")
+            m.create_observable_gauge("hearth.main.running", callbacks=[lambda _: self._observe("running")], unit="1",
+                                      description="Whether an agent's main conversation is running")
+            m.create_observable_gauge("hearth.wakes.waiting", callbacks=[lambda _: self._observe("waiting")],
+                                      unit="{wake}", description="Wakes that are due and not yet done")
         if logger_provider is not None:
             self._log_handler = _LogExport(logger_provider.get_logger("hearth"))
             log.addHandler(self._log_handler)
@@ -142,12 +93,13 @@ class Telemetry:
         wanted = requested(env)
         service = env.get("OTEL_SERVICE_NAME") or DEFAULT_SERVICE
         if not any(wanted.values()):
-            return cls(service=service)
+            return cls()
         try:
             from opentelemetry.sdk.resources import Resource
         except ImportError:
-            return cls(problem="telemetry is configured, but the OpenTelemetry SDK is not installed "
-                               "(install hearth[otel])", service=service)
+            problem = "telemetry is configured, but the OpenTelemetry SDK is not installed (install hearth[otel])"
+            log.error(problem)
+            return cls(problem=problem)
         resource = Resource.create({"service.name": service})
         made, problems = {}, []
         for signal in SIGNALS:
@@ -161,18 +113,14 @@ class Telemetry:
         if problem:
             log.error("telemetry: %s", problem)
         return cls(tracer_provider=made.get("traces"), meter_provider=made.get("metrics"),
-                   logger_provider=made.get("logs"), problem=problem, service=service)
+                   logger_provider=made.get("logs"), problem=problem)
 
     @property
     def enabled(self) -> bool:
         return bool(self._providers)
 
-    def report(self) -> dict:
-        return {"signals": [s for s, on in self._signals.items() if on], "problem": self.problem,
-                "service": self.service}
-
-    def watch(self, state: Optional[Callable[[], dict]]) -> None:
-        """``state()`` returns {"waiting": [(agent, why, n)], "sessions": [(agent, n)]}, read on the SDK's thread."""
+    def watch(self, state: Callable[[], dict]) -> None:
+        """``state()`` returns {"running": {agent: n}, "waiting": {agent: n}}, read on the SDK's thread."""
         self._state = state
 
     def shutdown(self, timeout: float = SHUTDOWN_S) -> None:
@@ -195,99 +143,40 @@ class Telemetry:
     def _context(self, traceparent: Optional[str]):
         return self._propagator.extract({"traceparent": traceparent}) if traceparent else None
 
-    def _carrier(self, span) -> Optional[str]:
-        carrier: dict = {}
-        self._propagator.inject(carrier, context=self._trace.set_span_in_context(span))
-        return carrier.get("traceparent")
-
-    def wake(self, *, agent: str, source: str, route: str, conversation: str,
-             parent: Optional[str] = None) -> WakeSpan:
+    def started(self, agent: str, ok: bool) -> None:
         if self._meter is not None:
-            self._accepted.add(1, {"hearth.agent": agent, "hearth.wake.source": source, "hearth.wake.route": route})
+            self._starts.add(1, {"hearth.agent": agent, "hearth.main.outcome": "running" if ok else "failed"})
+
+    def turn(self, turn: sqlite3.Row, wakes: list) -> None:
+        """A turn that has ended, with the wakes it was shown."""
+        labels = {"hearth.agent": turn["agent"], "hearth.turn.outcome": turn["outcome"]}
+        if self._meter is not None:
+            self._turns.add(1, labels)
+            self._duration.record(turn["ended_at"] - turn["started_at"], labels)
+            for w in wakes:
+                self._delay.record(w["shown_at"] - (w["not_before"] or w["created_at"]),
+                                   {"hearth.agent": w["agent"], "hearth.wake.source": w["source"]})
         if self._tracer is None:
-            return WakeSpan()
-        span = self._tracer.start_span("hearth.wake", context=self._context(parent),
-                                       kind=self._trace.SpanKind.PRODUCER,
-                                       attributes={"hearth.agent": agent, "hearth.wake.source": source,
-                                                   "hearth.wake.route": route, "hearth.conversation": conversation})
-        return WakeSpan(self._carrier(span), span)
+            return
+        from opentelemetry.trace import Link, Status, StatusCode
+        raised_in = [self._trace.get_current_span(self._context(w["traceparent"])).get_span_context()
+                     for w in wakes if w["traceparent"]]
+        span = self._tracer.start_span(
+            "hearth.turn", context=self._context(None), start_time=int(turn["started_at"] * 1e9),
+            links=[Link(c) for c in raised_in if c.is_valid],
+            attributes={**labels, "session.id": turn["session_id"], "prompt.id": turn["prompt_id"],
+                        "hearth.wake.sources": sorted({w["source"] for w in wakes})})
+        if turn["outcome"] == "failed":
+            span.set_status(Status(StatusCode.ERROR))
+        span.end(end_time=int(turn["ended_at"] * 1e9))
 
-    def turn(self, *, agent: str, conversation: str, session_id: Optional[str], turn_id: int,
-             wakes: list, started: float) -> TurnSpan:
-        """``wakes`` is [(source, traceparent, due_at, attempts)] for every wake the turn was shown."""
-        sources = sorted({w[0] for w in wakes})
-        if self._meter is not None:
-            for source, _, due_at, _ in wakes:
-                self._delay.record(max(0.0, started - due_at), {"hearth.agent": agent, "hearth.wake.source": source})
-        span = None
-        if self._tracer is not None:
-            from opentelemetry.trace import Link
-            links = []
-            for _, traceparent, _, _ in wakes:
-                ctx = self._context(traceparent)
-                linked = self._trace.get_current_span(ctx).get_span_context() if ctx is not None else None
-                if linked is not None and linked.is_valid:
-                    links.append(Link(linked))
-            attrs = {"hearth.agent": agent, "hearth.conversation": conversation, "hearth.turn.id": turn_id,
-                     "hearth.wakes": len(wakes), "hearth.wake.sources": sources,
-                     "hearth.wake.attempts": max((w[3] for w in wakes), default=0)}
-            if session_id:
-                attrs["session.id"] = session_id
-            span = self._tracer.start_span("hearth.turn", links=links, attributes=attrs,
-                                           kind=self._trace.SpanKind.CONSUMER, start_time=int(started * 1e9))
-
-        def end(outcome: str, detail: str, session: Optional[str], duration: float) -> None:
-            labels = {"hearth.agent": agent, "hearth.turn.outcome": outcome}
-            if self._meter is not None:
-                self._turns.add(1, labels)
-                self._duration.record(duration, labels)
-            if span is not None:
-                span.set_attribute("hearth.turn.outcome", outcome)
-                if session:
-                    span.set_attribute("session.id", session)
-                if outcome not in ("ok", "deferred"):
-                    from opentelemetry.trace import Status, StatusCode
-                    span.set_status(Status(StatusCode.ERROR, detail[:200]))
-                span.end(end_time=int((started + duration) * 1e9))
-        return TurnSpan(self._carrier(span) if span is not None else None, end)
-
-    def check(self, *, agent: str, check: str, started: float) -> "CheckSpan":
-        """A check run's span. Its ``traceparent`` is the parent of the wakes the run raises."""
-        span = None
-        if self._tracer is not None:
-            span = self._tracer.start_span("hearth.check", start_time=int(started * 1e9),
-                                           attributes={"hearth.agent": agent, "hearth.check.name": check})
-
-        def end(ok: bool, raised: int, duration: float, error: Optional[str]) -> None:
-            outcome = "ok" if ok else "failed"
-            if self._meter is not None:
-                self._checks.add(1, {"hearth.agent": agent, "hearth.check.name": check,
-                                     "hearth.check.outcome": outcome})
-            if span is not None:
-                span.set_attribute("hearth.check.outcome", outcome)
-                span.set_attribute("hearth.wakes", raised)
-                if not ok:
-                    from opentelemetry.trace import Status, StatusCode
-                    span.set_status(Status(StatusCode.ERROR, (error or "")[:200]))
-                span.end(end_time=int((started + duration) * 1e9))
-        return CheckSpan(self._carrier(span) if span is not None else None, end)
-
-    def _observe(self, key: str, attrs: Callable):
+    def _observe(self, key: str) -> list:
         from opentelemetry.metrics import Observation
-        if self._state is None:
-            return []
         try:
-            rows = self._state().get(key, [])
+            return [Observation(n, {"hearth.agent": agent}) for agent, n in self._state()[key].items()]
         except Exception:
-            log.exception("telemetry: reading the gateway's state for a measurement failed")
+            log.exception("telemetry: reading Hearth's state for a measurement failed")
             return []
-        return [Observation(row[-1], attrs(row)) for row in rows]
-
-    def _observe_waiting(self, options):
-        return self._observe("waiting", lambda r: {"hearth.agent": r[0], "hearth.wake.waiting": r[1]})
-
-    def _observe_sessions(self, options):
-        return self._observe("sessions", lambda r: {"hearth.agent": r[0]})
 
 
 class _LogExport(logging.Handler):

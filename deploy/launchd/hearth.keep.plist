@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>hearth.keep</string>
+  <!-- launchd expands neither ~ nor $HOME, and gives a job a PATH without hearth or claude on it. A login
+       shell does both. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/zsh</string>
+    <string>-lc</string>
+    <string>exec hearth keep 2&gt;&gt;"$HOME/Library/Logs/hearth.log"</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <!-- Claude Code's background service starts inside this job. Without this, stopping the keeper would end
+       every conversation it keeps. -->
+  <key>AbandonProcessGroup</key><true/>
+</dict>
+</plist>

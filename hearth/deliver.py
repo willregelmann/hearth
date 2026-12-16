@@ -1,21 +1,51 @@
-"""Deliver: put the wakes that are due for a conversation in front of its agent, in one turn
-(docs/capabilities/DELIVER.md). The wakes count as done only if that turn finishes.
+"""Deliver: put the wakes that are due in front of the session each is for (docs/capabilities/DELIVER.md).
+
+The plugin's monitor, one per session, only signals that something is due: a line it prints starts a turn,
+or joins the one under way. The prompt hook then takes the wakes and shows them, so that what a turn was
+shown and what is recorded as shown are the same.
 """
-import asyncio
+import os
+import sqlite3
 import time
-from typing import Optional
+from typing import Callable, Mapping, Optional
 
-from hearth import agent as agents
-from hearth import claude, conversation, proc, telemetry, wake
-from hearth.context import Context, LiveTurn, log
-from hearth.db import transaction
+from hearth import conversation, proc, wake
+from hearth.db import opened, transaction
+from hearth.home import Config, Home
+from hearth.said import said
 
-NOT_DELIVERED = ("Your reply text is not delivered to anyone: whatever someone should see, send it through a "
-                 "tool that reaches them.")
-LABEL_AND_NOTE = ("A wake is a label and a note, not the content. Use the source's own tools to see what it is "
-                  "about.")
-MAY_BE_SEEN = "This wake may have been shown to an earlier turn that did not finish, so some of it may be done."
+SIGNAL = "Something is due in this conversation. Hearth says what in this turn's context."
+# Claude Code replaces hook output over 10,000 characters with a preview of it.
+ROOM = 9500
+FIRST_REPEAT_S, LAST_REPEAT_S = 60.0, 3600.0
+GONE_EVERY_S = 10.0
 LATE_AFTER_S = 1.0
+
+ABOUT = ("A wake is a label and a note, not the content: the source's own tools show what it is about. Your reply is "
+         "seen only by someone who has this conversation open. To reach anyone, use a tool that reaches them.")
+MAY_BE_SEEN = "This may have been shown to an earlier turn that did not finish, so some of it may be done."
+
+
+def is_signal(prompt: str) -> bool:
+    return prompt.startswith("<task-notification>") and SIGNAL in prompt
+
+
+def due_here(conn: sqlite3.Connection, config: Config, agent: str, session_id: str, now: float) -> list:
+    """The due wakes that are this session's to show: its own, and in the main conversation also those of
+    sessions that are not running. None are while the agent rests after a failure."""
+    due = wake.due(conn, agent, now) if now >= conversation.rests_until(conn, agent, config.delay) else []
+    if not conversation.is_main(conn, agent, session_id):
+        return [w for w in due if w["session_id"] == session_id]
+    elsewhere = {r["session_id"] for r in conversation.running(conn, agent)} - {session_id}
+    return [w for w in due if w["session_id"] not in elsewhere]
+
+
+def due_now(conn: sqlite3.Connection, config: Config, agent: str, session_id: str, now: float) -> frozenset:
+    """Everything the session is to be signalled for. A signal also settles whether a turn is still under
+    way: it joins one that is, and comes as a prompt of its own when the turn is over."""
+    unsure = conversation.may_be_over(conn, session_id, now - config.check_turn_s)
+    return frozenset(w["id"] for w in due_here(conn, config, agent, session_id, now)) | (
+        {"turn"} if unsure else frozenset())
 
 
 def stamp(t: float) -> str:
@@ -33,118 +63,70 @@ def duration(seconds: float) -> str:
     return f"{s // 86400}d {s % 86400 // 3600}h"
 
 
-def compose_prompt(wakes: list, conv: conversation.Conversation, now: float, missing: list) -> str:
-    """What the turn is told. It names every wake's source and note, says which may have been shown
-    before and which are late, and says nobody reads the reply."""
-    plural = "wakes" if len(wakes) != 1 else "wake"
-    lines = [f"Hearth started this turn because {len(wakes)} {plural} came for this conversation."]
-    if conv.session_id is None and conv.name:
-        lines.append(f"This is the first turn of the conversation named {conv.name!r}.")
-    lines.append("")
+def show(w: sqlite3.Row, session_id: str, now: float) -> str:
+    """One wake: its label and what Hearth knows of it, then its note."""
+    about = [f"Wake {w['id']} from {w['source']}" + (f", set by {w['raised_by']}" if w["raised_by"] not in (None, w["source"]) else "") + "."]
+    if w["session_id"] not in (None, session_id):
+        about.append("It was for another of your conversations, which is not running.")
+    if w["attempts"]:
+        about.append(MAY_BE_SEEN)
+    if w["not_before"] is not None and now - w["not_before"] >= LATE_AFTER_S:
+        about.append(f"It was due at {stamp(w['not_before'])}, {duration(now - w['not_before'])} ago.")
+    return " ".join(about) + note(w)
+
+
+def note(w: sqlite3.Row) -> str:
+    """A wake's note, on a line of its own, as the words of whoever set it."""
+    if not w["note"]:
+        return ""
+    by = None if w["raised_by"] == w["agent"] else w["raised_by"] or w["source"]
+    return "\n" + said(w["note"], by=by, id=f"hearth-wake-{w['id']}-{w['created_at']:.0f}")
+
+
+def compose(wakes: list, session_id: str, now: float) -> tuple:
+    """What a turn is told of these wakes, and the ones it had room for. The rest stay due."""
+    parts, shown, room = [], [], ROOM - len(ABOUT)
     for w in wakes:
-        item = f"- {w.source}"
-        if w.note:
-            item += f": {w.note}"
-        lines.append(item)
-        if w.attempts > 1:
-            lines.append(f"  {MAY_BE_SEEN}")
-        if w.not_before is not None and now - w.not_before >= LATE_AFTER_S:
-            lines.append(f"  It was due at {stamp(w.not_before)} and this turn started {duration(now - w.not_before)} late.")
-    lines += ["", LABEL_AND_NOTE, NOT_DELIVERED]
-    if missing:
-        lines += ["", "Plugins this agent declares that are not available in this turn: " + ", ".join(missing) + "."]
-    return "\n".join(lines)
+        part = show(w, session_id, now)
+        if shown and len(part) + 2 > room:
+            break
+        parts.append(part)
+        shown.append(w)
+        room -= len(part) + 2
+    parts.append(ABOUT)
+    return "\n\n".join(parts), shown
 
 
-def _finish_turn(ctx: Context, turn_id: int, outcome: str, detail: str, session_id: Optional[str]) -> None:
-    ctx.conn.execute("UPDATE turns SET ended_at=?, outcome=?, detail=?, session_id=COALESCE(?, session_id) WHERE id=?",
-                     (ctx.clock(), outcome, detail, session_id, turn_id))
-
-
-def _settle(ctx: Context, conv_id: int, turn_id: int, outcome: str, detail: str, session_id: Optional[str]) -> None:
-    """Record how the turn ended, and what that means for the wakes it was shown. Interrupted is not a
-    failure of the conversation: the gateway stopped, nothing was wrong with it."""
-    with transaction(ctx.conn):
-        _finish_turn(ctx, turn_id, outcome, detail, session_id)
-        said = conversation.record_session(ctx.conn, conv_id, session_id)
-        if said:
-            log.warning("turn %d: %s", turn_id, said)
-        if outcome == "ok":
-            wake.finish(ctx.conn, turn_id, ctx.clock())
-            conversation.note_success(ctx.conn, conv_id)
-        else:
-            wake.release(ctx.conn, turn_id)
-            if outcome not in ("interrupted", "deferred"):
-                conversation.note_failure(ctx.conn, conv_id, ctx.clock(), ctx.config.retry_s, ctx.config.retry_max_s)
-
-
-async def deliver(ctx: Context, agent: agents.Agent, conv_id: int) -> None:
-    now = ctx.clock()
-    with transaction(ctx.conn):
-        conv = conversation.get(ctx.conn, conv_id)
-        turn_id = ctx.conn.execute(
-            "INSERT INTO turns(agent, conversation_id, session_id, source, started_at) VALUES (?,?,?,?,?)",
-            (agent.name, conv_id, conv.session_id, "", now)).lastrowid
-        wakes = wake.take(ctx.conn, conv_id, now, turn_id)
-        if wakes:
-            sources = ",".join(dict.fromkeys(w.source for w in wakes))[:200]
-            ctx.conn.execute("UPDATE turns SET source=? WHERE id=?", (sources, turn_id))
-        else:
-            ctx.conn.execute("DELETE FROM turns WHERE id=?", (turn_id,))
-    if not wakes:
+def watch(home: Home, config: Config, env: Mapping[str, str], emit: Callable[[str], None],
+          clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep) -> None:
+    """The monitor: signal while something is due here, until the Claude Code process it belongs to has
+    gone. A signal can wait behind a long turn, so it is repeated less and less often."""
+    agent, pid = env.get("HEARTH_AGENT"), env.get("CLAUDE_PID", "")
+    if not agent or not pid.isdigit():
         return
-    ctx.live[conv_id] = LiveTurn(agent.name, conv_id, conv.label, sources, now)
-    span = ctx.telemetry.turn(agent=agent.name, conversation=conv.label, session_id=conv.session_id, turn_id=turn_id,
-                              wakes=[(w.source, w.traceparent, w.not_before or w.created_at, w.attempts) for w in wakes],
-                              started=now)
-    try:
-        outcome, detail, session_id = await _run(ctx, agent, conv, wakes, turn_id, now, span.traceparent)
-    except asyncio.CancelledError:
-        _settle(ctx, conv_id, turn_id, "interrupted", "the gateway stopped during the turn", None)
-        span.end("interrupted", "the gateway stopped during the turn", None, ctx.clock() - now)
-        raise
-    except Exception as exc:
-        log.exception("turn %d for %s could not be run", turn_id, agent.name)
-        outcome, detail, session_id = "failed", f"internal error ({type(exc).__name__})", None
-    finally:
-        ctx.live.pop(conv_id, None)
-    _settle(ctx, conv_id, turn_id, outcome, detail, session_id)
-    span.end(outcome, detail, session_id, ctx.clock() - now)
-    if outcome == "deferred":
-        log.info("agent %s: turn %d deferred: %s", agent.name, turn_id, detail)
-    elif outcome == "ok":
-        log.info("agent %s: turn %d finished (%d wake%s)", agent.name, turn_id, len(wakes), "" if len(wakes) == 1 else "s")
-    else:
-        after = conversation.get(ctx.conn, conv_id)
-        log.error("agent %s: turn %d %s: %s; %d wake%s stay pending, next try at %s", agent.name, turn_id, outcome,
-                  detail, len(wakes), "" if len(wakes) == 1 else "s", stamp(after.retry_at or ctx.clock()))
-    ctx.poke()
+    pid = int(pid)
+    signaled, repeat_at, repeat, look_at = frozenset(), 0.0, FIRST_REPEAT_S, 0.0
+    with opened(home) as conn:
+        while True:
+            now = clock()
+            if now >= look_at:
+                if not proc.exists(pid):
+                    return
+                look_at = now + GONE_EVERY_S
+            here = conversation.in_process(conn, pid)
+            if here and here["monitor_pid"] != os.getpid():
+                with transaction(conn):
+                    conversation.monitored(conn, here["session_id"], os.getpid())
+            due = due_now(conn, config, agent, here["session_id"], now) if here else frozenset()
+            if due and (due != signaled or now >= repeat_at):
+                repeat = FIRST_REPEAT_S if due != signaled else min(repeat * 2, LAST_REPEAT_S)
+                repeat_at = now + repeat
+                emit(SIGNAL)
+            signaled = due
+            sleep(config.tick_s)
 
 
-async def _run(ctx: Context, agent: agents.Agent, conv: conversation.Conversation, wakes: list, turn_id: int,
-               now: float, traceparent: Optional[str] = None) -> tuple:
-    agent.prepare()
-    env = agent.environment(ctx.home, turn=True)
-    env["HEARTH_TURN_ID"] = str(turn_id)
-    telemetry.claude_env(env, agent=agent.name, conversation=conv.label, turn_id=turn_id, traceparent=traceparent,
-                         gateway_service=ctx.telemetry.service)
-    try:
-        installed = await asyncio.to_thread(agents.installed_plugins, ctx.claude, env)
-    except RuntimeError as exc:
-        return "failed", str(exc), None
-    if conv.session_id and conversation.is_open(ctx.home.sessions, conv.session_id):
-        return "deferred", "a live session opened the conversation before the turn could start", None
-    missing = [s.declared for s in agents.plugin_states(agent, installed, None) if not s.loaded]
-    prompt = compose_prompt(wakes, conv, now, missing)
-    cmd = claude.turn_command(ctx.claude, agent, agents.plugin_settings(agent, installed), conv.session_id, prompt)
-
-    def started(pid: int) -> None:
-        ctx.conn.execute("UPDATE turns SET pid=?, pstart=? WHERE id=?", (pid, proc.start_time(pid), turn_id))
-
-    ran = await proc.run(cmd, cwd=str(agent.workdir), env=env, timeout=agent.turn_timeout, on_start=started)
-    if ran.error:
-        return "failed", ran.error, None
-    if ran.timed_out:
-        return "timeout", f"killed after {agent.turn_timeout:g}s", None
-    result = claude.outcome(ran.rc, ran.stdout)
-    return ("ok" if result.ok else "failed"), result.detail, result.session_id
+def claude_pid(env: Mapping[str, str]) -> int:
+    """The Claude Code process a hook runs under."""
+    given: Optional[str] = env.get("CLAUDE_PID")
+    return int(given) if given and given.isdigit() else os.getppid()

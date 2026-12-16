@@ -1,5 +1,7 @@
 # On a host, each agent can run as its own Linux user under systemd
 
+That the unit runs a gateway superseded by ADR-0027. One unit per agent, as its own user, stands.
+
 ## Context and Problem Statement
 
 [ADR-0016](0016-agents-share-the-gateways-os-user-and-are-separated-by-a-claude-code-config-directory.md) took one-OS-user-per-agent out of Hearth's map, so that Hearth runs on a laptop without root. [ADR-0022](0022-on-kubernetes-an-agent-is-a-namespace-with-one-gateway-and-the-deployment-names-no-plugin.md) got the separation back on a cluster by giving each agent its own gateway in its own namespace. Will asked whether giving each agent on a host its own Linux user is a valid way to run Hearth (2026-11-26). He intends to run Wren that way on the Pi, and maybe Ash (2026-11-27). How is that deployed?

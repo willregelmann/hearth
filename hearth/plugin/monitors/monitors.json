@@ -1,0 +1,7 @@
+[
+  {
+    "name": "due",
+    "command": "\"${HEARTH_PYTHON:-python3}\" -P -m hearth watch",
+    "description": "Hearth: what is due in this conversation"
+  }
+]

@@ -1,57 +1,50 @@
-"""Fixtures. The only things faked are the claude program and the clock; everything else is the real
-gateway, talked to over its real socket."""
-import asyncio
+"""Fixtures. The only thing faked is the claude program (fake_claude.py); the keeper, the store, the
+plugin's hooks and monitor, and the commands are the real ones."""
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-import uuid
 from pathlib import Path
 
 import pytest
 
 from hearth import agent as agents
-from hearth import client, gateway
-from hearth.home import Config, Home
+from hearth import keep
+from hearth.home import Home
 
 FAKE = Path(__file__).parent / "fake_claude.py"
 SECRET_REPLY = "SECRET-REPLY-TEXT"
 
 
-class Clock:
-    def __init__(self):
-        self.now = 1_800_000_000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-    def advance(self, seconds: float) -> None:
-        self.now += seconds
-
-
 class FakeClaude:
+    running = None      # the one the test now under way uses
+
     def __init__(self, root: Path):
+        FakeClaude.running = self
         self.dir = root / "fake"
         self.dir.mkdir()
         self.path = root / "claude"
         self.path.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "$@"\n')
         self.path.chmod(0o755)
 
-    def mode(self, **values) -> None:
-        (self.dir / "mode").write_text(json.dumps(values))
+    def set(self, name: str) -> None:
+        (self.dir / name).touch()
 
-    def hold(self) -> None:
-        (self.dir / "hold").touch()
+    def unset(self, name: str) -> None:
+        (self.dir / name).unlink(missing_ok=True)
 
-    def release(self) -> None:
-        (self.dir / "hold").unlink(missing_ok=True)
+    def type(self, session: str, text: str) -> None:
+        (self.dir / "typed").mkdir(exist_ok=True)
+        (self.dir / f".{session}").write_text(text)
+        (self.dir / f".{session}").replace(self.dir / "typed" / session)
 
-    def know_session(self, session_id: str) -> None:
-        (self.dir / "sessions").mkdir(exist_ok=True)
-        (self.dir / "sessions" / session_id).touch()
+    def transcript(self, session: str) -> Path:
+        return next(self.dir.parent.glob(f"*/projects/*/{session}.jsonl"))
 
     def refuse_configure(self, *ids: str) -> None:
         (self.dir / "unconfigurable").write_text("\n".join(ids))
@@ -61,18 +54,28 @@ class FakeClaude:
 
     def entries(self, event: str) -> list:
         try:
-            lines = (self.dir / "log.jsonl").read_text().splitlines()
+            *lines, _unfinished = (self.dir / "log.jsonl").read_text().split("\n")
         except FileNotFoundError:
             return []
         return [e for e in map(json.loads, lines) if e["event"] == event]
 
     @property
     def starts(self) -> list:
-        return self.entries("start")
+        """Every start, but for the first of a new main session, which is only to learn its id."""
+        return [s for s in self.entries("start") if not s["to_learn_its_id"]]
 
-    @property
-    def ends(self) -> list:
-        return self.entries("end")
+    def settled(self) -> None:
+        """Wait until every background session has run all its start hooks. Hearth counts one as running from
+        the first of them."""
+        wait_until(lambda: len(self.entries("starting")) == len([s for s in self.entries("start") if s["job"] and s["source"] in
+                                                                 ("startup", "resume")]), "every session to have started")
+
+    def prompts(self, session: str = None) -> list:
+        return [p for p in self.entries("prompt") if session in (None, p["session"])]
+
+    def shown(self, session: str = None) -> str:
+        """Everything the prompts' hooks put in front of the agent."""
+        return "\n".join(c for p in self.prompts(session) for c in p["contexts"])
 
 
 @pytest.fixture
@@ -83,94 +86,111 @@ def root():
 
 
 @pytest.fixture
-def home(root) -> Home:
-    return Home(root / "home")
-
-
-@pytest.fixture
-def fake(root, monkeypatch) -> FakeClaude:
+def fake(root, monkeypatch):
     f = FakeClaude(root)
     monkeypatch.setenv("FAKE_CLAUDE_DIR", str(f.dir))
-    monkeypatch.setenv("HEARTH_HOME", "")
-    return f
+    for name in [n for n in os.environ if n.startswith(("HEARTH_", "CLAUDE"))]:
+        monkeypatch.delenv(name)
+    yield f
+    for start in f.entries("start"):
+        try:
+            os.killpg(os.getpgid(start["pid"]), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    assert f.entries("hook-error") == []
 
 
 @pytest.fixture
-def clock() -> Clock:
-    return Clock()
+def home(root, fake) -> Home:
+    """A home whose delays are short enough to wait out."""
+    h = Home(root / "home")
+    h.ensure()
+    configure(h, fake)
+    return h
+
+
+def configure(home: Home, fake: FakeClaude, **values) -> None:
+    settings = {"claude": str(fake.path), "tick_s": 0.05, "retry_s": 0.3, "retry_max_s": 2.0, "start_timeout_s": 10.0,
+                "settled_s": 0.5, **values}
+    (home.root / "config.toml").write_text("".join(f"{k} = {json.dumps(v)}\n" for k, v in settings.items()))
 
 
 @pytest.fixture
-async def start_gateway(home, fake, clock):
-    """Starts a gateway on the home, on the fake clock. Stopping one and starting another is a restart."""
+def keeper(home):
+    """Starts hearth keep. Stopping one and starting another is a restart."""
     running = []
 
-    async def start(**config) -> gateway.Gateway:
-        settings = dict(claude=str(fake.path), tick_s=0.02, retry_s=30.0, retry_max_s=1800.0, shutdown_grace_s=0.0)
-        settings.update(config)
-        gw = gateway.Gateway(home, clock=clock, config=Config(**settings))
-        await gw.start()
-        running.append(gw)
-        return gw
+    def start():
+        stop = threading.Event()
+        thread = threading.Thread(target=keep.Keeper(home, home.config()).run, args=(stop,))
+        thread.start()
+
+        def end():
+            stop.set()
+            thread.join()
+        running.append(end)
+        return end
 
     yield start
-    for gw in running:
-        if gw.ctx is not None:
-            await gw.stop(grace=0)
+    for end in running:
+        end()
 
 
-async def ask(home: Home, **payload) -> dict:
-    return await asyncio.to_thread(client.request, home, payload)
-
-
-async def wait_until(condition, timeout: float = 15.0, what: str = "the condition"):
-    """Poll until ``condition()`` is truthy (it may be a coroutine function), and return its value."""
+def wait_until(condition, what: str = "the condition", timeout: float = 15.0):
+    """Poll until ``condition()`` is truthy, and return its value."""
     deadline = time.monotonic() + timeout
     while True:
         value = condition()
-        if asyncio.iscoroutine(value):
-            value = await value
         if value:
             return value
         if time.monotonic() > deadline:
             raise AssertionError(f"timed out waiting for {what}")
-        await asyncio.sleep(0.02)
+        time.sleep(0.02)
 
 
-async def quiet(seconds: float = 0.4) -> None:
-    """Give the gateway time to do something it should not, so that its not doing it means something."""
-    await asyncio.sleep(seconds)
+def quiet(seconds: float = 0.8) -> None:
+    """Give Hearth time to do something it should not, so that its not doing it means something."""
+    time.sleep(seconds)
 
 
-def register(home: Home, name: str, root: Path, **manifest) -> agents.Agent:
-    """Register an agent whose directories sit under ``root``. ``manifest`` is extra TOML, as lines."""
+def register(home: Home, root: Path, name: str = "ash", *lines: str) -> agents.Agent:
+    """Register an agent whose directories sit under ``root``. ``lines`` is more of its manifest."""
     work = root / f"{name}-work"
     work.mkdir(exist_ok=True)
-    extra = "\n".join(manifest.get("lines", []))
-    text = f'workdir = "{work}"\nconfig_dir = "{root / (name + "-claude")}"\n{extra}\n'
+    text = "\n".join([f'workdir = "{work}"', f'config_dir = "{root / (name + "-claude")}"', *lines, ""])
     return agents.add(home, name, text)
 
 
-async def wakes(home: Home, **payload) -> list:
-    return (await ask(home, op="wake.list", states="all", **payload))["wakes"]
+def main_session(home: Home, name: str = "ash") -> str:
+    """The agent's main session, once it is running and can be reached."""
+    def running():
+        main = status(home, name)["main"]
+        return main["session"] if main["running"] and not main["lacks"] else None
+    session = wait_until(running, f"{name}'s main session to be running")
+    FakeClaude.running.settled()
+    return session
 
 
-async def push(home: Home, agent: str, conversation: str, key: str = None, **extra) -> dict:
-    return await ask(home, op="wake", agent=agent, conversation=conversation, source="test",
-                     key=key or str(uuid.uuid4()), **extra)
-
-
-async def status(home: Home) -> dict:
-    return await ask(home, op="status")
-
-
-def agent_status(report: dict, name: str) -> dict:
+def status(home: Home, name: str = "ash") -> dict:
+    report = json.loads(hearth(home, "status", "--json").stdout)
     return next(a for a in report["agents"] if a["name"] == name)
 
 
-def hearth_cli(home: Home, *args: str, stdin: str = "", env: dict = None) -> subprocess.CompletedProcess:
-    base = {k: v for k, v in os.environ.items()
-            if not k.startswith("HEARTH_") and k not in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_PID")}
-    full = dict(base, HEARTH_HOME=str(home.root), **(env or {}))
-    return subprocess.run([sys.executable, "-m", "hearth", *args], input=stdin, capture_output=True, text=True,
-                          env=full, timeout=60)
+def wakes(home: Home) -> dict:
+    """Every wake's state, by its note."""
+    return {w["note"]: w["state"] for w in json.loads(hearth(home, "wake", "list", "--all", "--json").stdout)}
+
+
+def hearth(home: Home, *args: str, stdin: str = "", env: dict = None, check: bool = True,
+           command: str = "main") -> subprocess.CompletedProcess:
+    done = subprocess.run([sys.executable, "-c", f"import sys; from hearth.cli import {command} as c; sys.exit(c())", *args],
+                          input=stdin, capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "HEARTH_HOME": str(home.root), **(env or {})})
+    assert not check or done.returncode == 0, done.stderr
+    return done
+
+
+def agent(home: Home, *args: str, **kwargs) -> subprocess.CompletedProcess:
+    done = hearth(home, *args, command="join", **kwargs)
+    FakeClaude.running.settled()
+    return done

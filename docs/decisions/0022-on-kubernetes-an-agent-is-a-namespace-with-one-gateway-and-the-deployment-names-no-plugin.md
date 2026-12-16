@@ -1,5 +1,7 @@
 # On Kubernetes, an agent is a namespace with one gateway, and Hearth's deployment names no plugin
 
+Superseded by ADR-0027.
+
 ## Context and Problem Statement
 
 Will wants Hearth portable enough to run in the cloud, and Kubernetes' primitives line up with it

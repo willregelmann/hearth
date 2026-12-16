@@ -1,23 +1,27 @@
 # Commands
 
-The `hearth` command: what the operator, and the agents themselves, run to run the gateway and to work with agents and wakes. On the other side is a person at a terminal, a script, or an agent using its shell.
+What the operator, and the agents themselves, run. `agent` is for being with an agent, and `hearth` is for managing them. On the other side is a person at a terminal, a script, or an agent using its shell.
 
 ## What passes
 
 | Command | What it does |
 |---|---|
-| Gateway | Runs the gateway in the foreground |
-| Add, remove, list, reload | Registers an agent from a manifest, unregisters it, lists the registered agents, or re-reads a manifest |
-| Install | Installs an agent's declared plugins into its configuration directory, adding the marketplaces its manifest names first, sets the options the manifest gives each, and writes Hearth's session hooks there too |
-| Session | Opens an interactive Claude Code session as an agent, with the configuration directory, environment and plugins its turns use |
-| Wake | Raises a wake, lists wakes, or cancels a pending one with a reason |
+| Join an agent | Joins its main [conversation](../primitives/CONVERSATION.md), starting it or bringing it back first if it isn't running. Leaving doesn't stop it |
+| Join here | Opens another session as the agent in the caller's folder, beside the main one |
+| Join anew | Begins a new main conversation and joins it. The old one stays in Claude Code's history |
+| Keep | [Keeps](../capabilities/KEEP.md) every agent's main conversation running, in the foreground |
+| Add, remove, list | Registers an agent from a manifest, unregisters it, or lists the registered ones |
+| Reload | Brings an agent's main conversation back with its manifest as it is now |
+| Install | Installs an agent's declared plugins into its configuration directory, adding the marketplaces its manifest names first, and sets the options the manifest gives each |
+| Wake | Raises a [wake](../primitives/WAKE.md), lists wakes, or cancels a pending one with a reason |
 | Status | Shows [status](STATUS.md) for a person, or as JSON on request |
 
 ## Invariants
 
-- **An interactive session opened as an agent runs exactly as that agent's turns do: same configuration directory, working directory, environment and plugins.**
-- Registering, removing and reloading work whether or not the gateway is running, and when it is running they take effect without a restart.
+- **A session opened as an agent has the same configuration directory, environment, model and plugins as its main conversation.**
+- **A wake is accepted whether or not anything is running, and the command says so only once it is persisted.** It says whether the wake was a duplicate.
+- A wake an agent sets for itself is for the conversation it is in. Any other is for the agent's main one, unless the caller names another.
+- A wake that can't be accepted is refused with the reason, never cut short or accepted in part.
 - A command that can't complete says so and exits non-zero. It never reports success for something it did not do.
 - Install reports each declared plugin it could not install or configure, and changes no plugin the manifest does not declare.
-- A wake raised with no conversation named goes to the conversation the caller is in, when it is in one, and is refused otherwise.
-- No command needs more privilege than the gateway's own user.
+- No command needs more privilege than the user Hearth runs as.

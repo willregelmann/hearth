@@ -1,83 +1,37 @@
-# Running Hearth on Kubernetes
+# Keeping agents running on a machine
 
-One agent is one namespace with one gateway. The gateway is a StatefulSet with exactly one replica,
-whose volume is the agent's whole home: Hearth's state (the wake queue, conversations, open-session
-records), the Claude Code configuration directory and its transcripts, and the working directory.
-The volume is mounted by that pod alone, so Hearth's single-gateway lock and its SQLite file hold
-exactly as they do on a laptop.
+`hearth keep` has to run whenever the machine does. It is an ordinary foreground process, and these files run it as a service. Stopping or restarting the service leaves the agents' conversations running. To stop an agent, run `hearth agent remove`.
 
-```
-deploy/gateway/Containerfile   Hearth, a pinned Claude Code, tini; runs hearth-start
-deploy/gateway/hearth-start    puts the manifest in place, installs, then execs `hearth gateway`
-deploy/k8s/agent/              the kustomize base for one agent
-deploy/test/                   the end-to-end run on kind, with the test suite's stand-in for Claude Code
-```
+Signing in and trusting a folder are yours to do, once for each agent: run `agent NAME --here` in the agent's working directory, accept the trust prompt, and use `/login`. Until then `hearth status` says what is missing.
 
-Nothing here names a plugin. An agent's plugins, its checks and its other services (a memory
-server, a message desk) belong to the deployment that composes them: an image built `FROM` the
-gateway image adds plugin directories, and an overlay of `deploy/k8s/agent` adds the manifest and
-whatever else runs in the agent's namespace.
-
-## An agent's overlay
-
-```yaml
-# kustomization.yaml
-namespace: agent-ash
-resources: [namespace.yaml, <path to>/deploy/k8s/agent]
-images:
-  - {name: hearth-gateway, newName: registry.example/hearth-gateway, newTag: "<tag>"}
-configMapGenerator:
-  - name: hearth-agent
-    literals: [name=ash]
-    files: [agent.toml, config.toml]
-secretGenerator:      # or create hearth-secrets by hand; its keys become the gateway's environment
-  - name: hearth-secrets
-    envs: [secrets.env]   # e.g. CLAUDE_CODE_OAUTH_TOKEN=... (never committed)
-```
-
-`agent.toml` is an ordinary Hearth manifest. Leave `workdir` and `config_dir` out, or keep them
-under `/home/agent`, so both live on the volume; Hearth creates its defaults, but not a directory a
-manifest names. Plain `claude` in the pod uses `CLAUDE_CONFIG_DIR` (`/home/agent/claude`), so set
-`config_dir` to that when people will start sessions there by hand. `config.toml` is Hearth's own settings.
-Keep `shutdown_grace_s` below the pod's `terminationGracePeriodSeconds` (60), so a running turn can
-finish before the kubelet kills it.
-
-## Working with an agent
-
-Everything the `hearth` command does is run in the pod, as the gateway's user:
+## macOS
 
 ```
-kubectl -n agent-ash exec hearth-0 -- hearth status
-kubectl -n agent-ash exec hearth-0 -- hearth wake --conversation build --note "look at the build"
-kubectl -n agent-ash exec -it hearth-0 -- hearth session ash     # an interactive session as the agent
+cp deploy/launchd/hearth.keep.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/hearth.keep.plist
 ```
 
-An interactive session belongs in the pod, so the gateway can see it is open and defers wakes for
-its conversation. `hearth agent install`, which `hearth-start` runs on every start, writes Hearth's
-record-only session hooks into the configuration directory, so even a plain `claude` started there
-is seen.
+It starts when you log in, finds `hearth` and `claude` through your login shell, and logs to `~/Library/Logs/hearth.log`. To stop it: `launchctl bootout gui/$(id -u)/hearth.keep`.
 
-## Requirements and limits
+## Linux, with each agent as its own user
 
-- **Block storage, one node (ReadWriteOnce).** Never NFS or another shared filesystem: Hearth's
-  lock is advisory and node-local there, and SQLite's write-ahead log is unsafe on it.
-- **Never scale the StatefulSet.** A second gateway on the same home refuses to start, but a
-  second replica would get a second volume, which is a second, empty agent.
-- **The model's credentials** come from the `hearth-secrets` Secret as environment variables, which
-  every turn inherits.
-- **NetworkPolicy** keeps other namespaces out of the agent's. kind's default network doesn't
-  enforce NetworkPolicy, so the end-to-end run doesn't test it.
-
-## The end-to-end run
+One agent is one Linux user, whose home holds all of the agent's state, kept by a `hearth@<user>` systemd unit. As root, once:
 
 ```
-deploy/test/kind-e2e.sh          # build, deploy to a fresh kind cluster, check, delete the cluster
-deploy/test/kind-e2e.sh --keep   # leave the cluster for a look
+python3 -m venv /opt/hearth && /opt/hearth/bin/pip install 'hearth[otel] @ git+https://github.com/willregelmann/hearth'
+install -m 644 deploy/systemd/hearth@.service /etc/systemd/system/
+
+useradd --create-home --shell /bin/bash wren && chmod 700 /home/wren
+sudo -iu wren sh -c 'curl -fsSL https://claude.ai/install.sh | bash'
+sudo -iu wren /opt/hearth/bin/hearth agent add wren --manifest - < wren.toml
+sudo -iu wren /opt/hearth/bin/hearth agent install wren
+sudo -iu wren sh -c 'cd ~/.hearth/agents/wren/work && /opt/hearth/bin/agent wren --here'
+
+systemctl enable --now hearth@wren
 ```
 
-It checks, in a real pod:
-- a wake reaches the conversation it names;
-- a wake survives the pod being force-killed mid-turn, and the next turn is told it may have been shown before;
-- a not-before wake never fires early across a reschedule;
-- a second gateway on the same home refuses to start;
-- the record-only session hooks are installed.
+Everything about the agent is then run as its user: `sudo -iu wren /opt/hearth/bin/agent wren` joins it, and `journalctl -u hearth@wren` shows the keeper's log. `~/.config/hearth/env` holds what the keeper's own environment needs, such as the `OTEL_*` variables. What the agent's sessions need goes in its manifest, because a background session doesn't inherit the keeper's environment.
+
+Between agents the boundary is the OS: one can't read another's home, transcripts or credentials. It is soft while the agents' users can use sudo. To make it hard, give them none.
+
+`deploy/systemd/test/run.sh` checks this with a real systemd and real users, in a container.
