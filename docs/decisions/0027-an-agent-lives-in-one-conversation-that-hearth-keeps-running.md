@@ -2,7 +2,7 @@
 
 Supersedes [ADR-0018](0018-hearth-learns-which-sessions-are-open-from-its-own-plugin-hooks.md), [ADR-0020](0020-a-turns-session-is-mapped-when-it-starts-and-hearths-session-hooks-live-in-each-agents-configuration-directory.md) and [ADR-0022](0022-on-kubernetes-an-agent-is-a-namespace-with-one-gateway-and-the-deployment-names-no-plugin.md), each in whole. Supersedes in part, with the rest of each still in force:
 
-* [ADR-0014](0014-hearth-is-a-gateway-and-a-claude-code-plugin.md): that Hearth is a gateway turning wakes into turns, and the intent that went with it. What it took out of Hearth stays out.
+* [ADR-0014](0014-hearth-is-a-gateway-and-a-claude-code-plugin.md): that Hearth is a gateway turning wakes into turns, and the intent that went with it. This record brings back nothing it took out of Hearth.
 * [ADR-0015](0015-hearth-names-neither-tapestry-nor-front-desk.md): that a source pushes to the gateway or is polled through a check. Hearth still names no source and no plugin.
 * [ADR-0017](0017-a-wake-is-persisted-before-it-is-acknowledged-and-reaches-the-queue-by-push-or-poll.md): the polling half. A wake is still persisted before it is acknowledged and identified by its agent, source and key.
 * [ADR-0024](0024-telemetry-is-opentelemetry-configured-only-by-otel-variables-with-the-sdk-optional.md): the wake's own span, the check's measurements, and each turn's context passed to Claude Code.

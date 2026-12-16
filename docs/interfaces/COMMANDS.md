@@ -10,7 +10,7 @@ What the operator, and the agents themselves, run. `agent` is for being with an 
 | Join here | Opens another session as the agent in the caller's folder, beside the main one |
 | Join anew | Begins a new main conversation and joins it. The old one stays in Claude Code's history |
 | Keep | [Keeps](../capabilities/KEEP.md) every agent's main conversation running, in the foreground |
-| Add, remove, list | Registers an agent from a manifest, unregisters it, or lists the registered ones |
+| Add, remove, list | Registers an agent from a manifest, with what its [page](../primitives/PAGE.md) starts with, unregisters it, or lists the registered ones |
 | Reload | Brings an agent's main conversation back with its manifest as it is now |
 | Install | Installs an agent's declared plugins into its configuration directory, adding the marketplaces its manifest names first, and sets the options the manifest gives each |
 | Wake | Raises a [wake](../primitives/WAKE.md), lists wakes, or cancels a pending one with a reason |

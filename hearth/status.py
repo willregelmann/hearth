@@ -2,7 +2,7 @@
 import sqlite3
 
 from hearth import agent as agents
-from hearth import conversation, deliver, keep, wake
+from hearth import conversation, deliver, keep, page, wake
 from hearth.claude import Claude, ClaudeError
 from hearth.db import opened
 from hearth.home import Config, Home
@@ -21,11 +21,12 @@ def _names(home: Home, conn: sqlite3.Connection) -> list:
 
 
 def _agent(home: Home, config: Config, conn: sqlite3.Connection, name: str, now: float) -> dict:
-    out: dict = {"name": name, "registered": agents.exists(home, name), "problem": None, "plugins": []}
+    out: dict = {"name": name, "registered": agents.exists(home, name), "problem": None, "plugins": [], "page": None}
     if out["registered"]:
         try:
             agent = agents.load(home, name)
             out["plugins"] = _plugins(home, config, agent)
+            out["page"] = {"path": str(page.path(agent)), "unseen": max(0, len(page.read(agent)) - page.LIMIT)}
         except agents.ManifestError as exc:
             out["problem"] = str(exc)
     main = conversation.main(conn, name)
@@ -78,6 +79,8 @@ def render(report: dict) -> str:
         if main["retry_at"] and not main["running"]:
             lines.append(f"    next try at {deliver.stamp(main['retry_at'])}")
         lines += [f"  beside it: {b['session']} since {deliver.stamp(b['since'])}" for b in a["beside"]]
+        if a["page"] and a["page"]["unseen"]:
+            lines.append(f"  page {a['page']['path']}: too long, so its last {a['page']['unseen']} characters are never shown")
         lines += [f"  plugin {p['plugin']}: " + ("loads" if p["loads"] else f"DOES NOT LOAD: {p['detail']}")
                   for p in a["plugins"]]
         lines += [f"  wake {w['id']} from {w['source']}: {w['why']}" for w in a["wakes"]]

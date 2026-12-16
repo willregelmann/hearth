@@ -144,7 +144,7 @@ def test_every_session_starts_with_the_agents_pending_wakes_and_how_to_wait(home
     register(home, root)
     raise_wake(home, "water the plants", "--in", "2h")
     agent(home, "ash")
-    [opening] = fake.starts[0]["contexts"]
+    opening = "\n".join(fake.starts[0]["contexts"])
     assert "water the plants" in opening and "-m hearth wake --in" in opening
 
 

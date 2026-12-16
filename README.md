@@ -67,6 +67,10 @@ A main conversation never waits for you to allow something: what would have been
 
 All of a home's agents run as you. They are told apart by configuration and not by a boundary of the operating system: one can read another's files and credentials. If you need that boundary, give each its own user, as [deploy/](deploy/README.md) describes.
 
+### The page
+
+Each agent has a page, `agents/ash/page.md` in Hearth's home: its name, what it cares about, what it is curious about and its unfinished ideas, in its own words. Every session of the agent starts with it in full, and so does the conversation after a compaction. Hearth writes it once, when you register the agent, from `hearth agent add ash --page FILE` or from a few empty headings. After that only the agent and you write it. Only its first 6000 characters are shown, and a longer one is reported to the agent and on `hearth status`.
+
 ## Wakes
 
 A wake is how something gets an agent's attention, now or later:

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Optional
 
 import hearth
-from hearth import telemetry
+from hearth import page, telemetry
 from hearth.agent import Agent
 from hearth.home import Config, Home
 
@@ -147,7 +147,8 @@ class Claude:
             "cleanupPeriodDays": KEEP_TRANSCRIPTS_DAYS,
             "worktree": {"bgIsolation": "none"},
             # Nobody may be watching the main session, and a question nobody answers holds its turn forever.
-            "permissions": {"denyInsteadOfPrompting": main},
+            "permissions": {"denyInsteadOfPrompting": main,
+                            "allow": [f"{tool}(/{page.path(self.agent).resolve()})" for tool in ("Read", "Edit")]},
         }
 
     def _check_scrub(self, env: dict) -> None:

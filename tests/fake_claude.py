@@ -11,7 +11,7 @@ What it does is steered from the directory named by FAKE_CLAUDE_DIR:
   signed-out     while this file exists, nobody is signed in
   untrusted      while this file exists, background sessions are refused
   stillborn      while this file exists, a background session dies before it starts
-  typed/<id>     a prompt a person types in that session; /clear clears it
+  typed/<id>     a prompt a person types in that session; /clear and /compact do what they do
   transcripts/   one file for each conversation that has had a turn
   jobs/          the background sessions it lists
   log.jsonl      what happened, one event a line
@@ -183,6 +183,8 @@ class Session:
             prompt = self.waiting()
             if prompt == "/clear":
                 self.clear()
+            elif prompt == "/compact":
+                self.start("compact")
             elif prompt:
                 self.turn(prompt)
             time.sleep(0.02)
