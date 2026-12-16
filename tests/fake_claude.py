@@ -113,7 +113,7 @@ class Session:
 
     def start(self, source: str) -> None:
         answers = self.hooks("SessionStart", source=source)
-        log("start", session=self.id, source=source, pid=os.getpid(), cwd=os.getcwd(), options=self.options,
+        log("start", job=self.job, session=self.id, source=source, pid=os.getpid(), cwd=os.getcwd(), options=self.options,
             settings=self.settings, agent=self.env.get("HEARTH_AGENT"), config_dir=self.env.get("CLAUDE_CONFIG_DIR"),
             main=self.env.get("AGENT_MAIN_SESSION"), uid=os.getuid(), foo=self.env.get("FOO"), contexts=contexts(answers))
 
