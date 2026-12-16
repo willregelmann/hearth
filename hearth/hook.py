@@ -128,7 +128,9 @@ def _ends_turn(outcome: str):
                 if turn["begun_by"] == conversation.PERSON and a_persons is False:
                     conversation.began_with(conn, turn["id"], conversation.EVENT)
         if turn is not None and turn["begun_by"] == conversation.OWN_TIME:
-            own_time.remember(agents.load(home, turn["agent"]), data.get("last_assistant_message") or "")
+            # In a turn that failed, what Claude Code gives as the last message is its own error.
+            said = data.get("last_assistant_message") if outcome == conversation.FINISHED else None
+            own_time.remember(agents.load(home, turn["agent"]), said or "")
     return ends
 
 
