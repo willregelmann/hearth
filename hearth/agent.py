@@ -7,17 +7,20 @@ import json
 import os
 import re
 import sys
+import time
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Optional
 
+from hearth import times
 from hearth.home import Home
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 MANIFEST = "agent.toml"
 
-_TOP_KEYS = {"workdir", "config_dir", "model", "permission_mode", "env", "claude_args", "plugin", "marketplace"}
+_TOP_KEYS = {"workdir", "config_dir", "model", "permission_mode", "env", "claude_args", "plugin", "marketplace",
+             "own_time"}
 # What Claude Code accepts for --permission-mode.
 PERMISSION_MODES = ("acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan")
 DEFAULT_PERMISSION_MODE = "auto"
@@ -65,6 +68,26 @@ class Plugin:
         return f"{name}@inline" if isinstance(name, str) and name else None
 
 
+DAY_S = 24 * 3600
+
+
+@dataclass(frozen=True)
+class OwnTime:
+    """How often, once its main conversation has been quiet a while, and between which hours of the
+    machine's day the agent is given time of its own, and the commands whose output it is shown."""
+    every_s: float
+    quiet_s: float = 900.0
+    opens_s: float = 0.0
+    closes_s: float = 0.0
+    show: tuple = ()
+
+    def is_open(self, now: float) -> bool:
+        """The hours can run past midnight. Opening and closing at the same time is the whole day."""
+        local = time.localtime(now)
+        passed = (local.tm_hour * 3600 + local.tm_min * 60 + local.tm_sec - self.opens_s) % DAY_S
+        return passed < ((self.closes_s - self.opens_s) % DAY_S or DAY_S)
+
+
 @dataclass(frozen=True)
 class Agent:
     name: str
@@ -77,6 +100,7 @@ class Agent:
     permission_mode: str = DEFAULT_PERMISSION_MODE
     plugins: tuple = ()
     marketplaces: tuple = ()
+    own_time: Optional[OwnTime] = None
 
     def identity(self, home: Home) -> dict:
         """The variables that make a process this agent's. ``config_dir`` is the directory Claude Code is to
@@ -203,7 +227,23 @@ def parse(name: str, path: Path, text: str) -> Agent:
 
     return Agent(name=name, manifest=path, workdir=workdir, config_dir=config_dir, model=model, env=env,
                  claude_args=tuple(claude_args), permission_mode=permission_mode, plugins=tuple(plugins),
-                 marketplaces=tuple(marketplaces))
+                 marketplaces=tuple(marketplaces), own_time=_own_time(doc["own_time"]) if "own_time" in doc else None)
+
+
+def _own_time(table) -> OwnTime:
+    if not isinstance(table, dict) or "every" not in table or set(table) - {"every", "quiet", "between", "show"}:
+        raise ManifestError("[own_time] needs every, and may have quiet, between and show")
+    show, between = table.get("show", []), table.get("between", ["00:00", "00:00"])
+    if not isinstance(show, list) or not all(isinstance(c, str) and c for c in show):
+        raise ManifestError("own_time's show must be a list of commands")
+    try:
+        opens, closes = (time.strptime(t, "%H:%M") for t in between)
+        return OwnTime(every_s=times.seconds(table["every"]), quiet_s=times.seconds(table.get("quiet", "15m")),
+                       opens_s=opens.tm_hour * 3600 + opens.tm_min * 60, closes_s=closes.tm_hour * 3600 + closes.tm_min * 60,
+                       show=tuple(show))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ManifestError('own_time is written like every = "4h", quiet = "15m", between = ["09:00", "22:00"]: '
+                            f"{exc}") from exc
 
 
 def _tables(doc: dict, key: str) -> list:

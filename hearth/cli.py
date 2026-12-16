@@ -3,7 +3,6 @@ import argparse
 import json
 import logging
 import os
-import re
 import signal
 import subprocess
 import sys
@@ -18,28 +17,11 @@ from hearth.claude import PLUGIN_DIR, Claude, ClaudeError
 from hearth.db import opened, transaction
 from hearth.home import ConfigError, Home
 from hearth.telemetry import Telemetry
+from hearth.times import seconds
 
 
 class CommandError(Exception):
     pass
-
-
-_DELAY = re.compile(r"(\d+(?:\.\d+)?)([smhd])")
-_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
-
-
-def parse_delay(text: str) -> float:
-    """``90s``, ``30m``, ``2h``, ``1d``, or a run of them such as ``1h30m``."""
-    rest, total = text.strip().lower(), 0.0
-    if not rest:
-        raise CommandError("a delay is a number with a unit: 90s, 30m, 2h, 1d, or 1h30m")
-    while rest:
-        m = _DELAY.match(rest)
-        if not m:
-            raise CommandError(f"cannot read {text!r} as a delay: use 90s, 30m, 2h, 1d, or 1h30m")
-        total += float(m.group(1)) * _UNITS[m.group(2)]
-        rest = rest[m.end():]
-    return total
 
 
 def parse_time(text: str) -> float:
@@ -203,7 +185,7 @@ def cmd_wake(args, home: Home) -> int:
     if args.delay and args.at:
         raise CommandError("give --in or --at, not both")
     now, key = time.time(), args.key or str(uuid.uuid4())
-    not_before = now + parse_delay(args.delay) if args.delay else parse_time(args.at) if args.at else None
+    not_before = now + seconds(args.delay) if args.delay else parse_time(args.at) if args.at else None
     session_id = args.session or (os.environ.get("CLAUDE_CODE_SESSION_ID") if agent == me else None)
     source, traceparent = args.source or me or "cli", os.environ.get("TRACEPARENT", "")
     wake.check_fields(source, key, args.note)

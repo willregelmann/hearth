@@ -10,7 +10,7 @@ Its hooks tell Hearth which sessions are running and how their turns end, and te
 |---|---|
 | Session start | Records the session as running. Tells the agent who it is, which of its conversations this is, how to wait, its pending [wakes](../primitives/WAKE.md), and its [page](../primitives/PAGE.md) |
 | Session end | Records that the session has ended |
-| Prompt | Records the turn, and shows it what is due when the prompt is Hearth's signal |
+| Prompt | Records the turn, and shows it what is due, or what is gathered for the agent's [own time](../capabilities/GIVE-TIME.md), when the prompt is Hearth's signal |
 | Turn end | Records whether the turn finished, failed or was interrupted |
 | Monitor | Signals the session when something is due in it |
 | Commands | Set a wake, show [status](STATUS.md), list the agents. Each runs the [operator's command](COMMANDS.md) of the same name |

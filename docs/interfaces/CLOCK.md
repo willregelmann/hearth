@@ -7,10 +7,11 @@ Time, which is what makes a [wake](../primitives/WAKE.md) due and another try co
 | Firing | What it does |
 |---|---|
 | Not-before time reached | Makes a wake due |
+| An interval has passed, within the hours a manifest names, and the conversation is quiet | Makes the agent due [time of its own](../capabilities/GIVE-TIME.md) |
 | Delay after a turn that didn't finish has passed | Makes the wakes it was shown due again |
 | Delay after a session was started has passed | Lets its main conversation be started again if it isn't running |
 
 ## Invariants
 
 - **A wake is never shown before its not-before time.**
-- A firing that couldn't happen on time happens late rather than not at all.
+- A wake or a retry that couldn't happen on time happens late rather than not at all. Time of an agent's own doesn't.

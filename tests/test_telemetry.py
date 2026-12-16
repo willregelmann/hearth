@@ -51,7 +51,8 @@ def test_a_turns_span_links_to_the_trace_each_wake_it_was_shown_was_raised_in(ho
     assert [f"{link.context.trace_id:032x}" for link in span.links] == [TRACE]
     assert (span.attributes["hearth.agent"], span.attributes["hearth.turn.outcome"]) == ("ash", "finished")
     points = signals.points()
-    assert points["hearth.turns"] == [({"hearth.agent": "ash", "hearth.turn.outcome": "finished"}, 1)]
+    assert points["hearth.turns"] == [({"hearth.agent": "ash", "hearth.turn.outcome": "finished",
+                                        "hearth.turn.begun_by": "wake"}, 1)]
     assert points["hearth.main.running"] == [({"hearth.agent": "ash"}, 1)]
     exported = span.to_json() + str(points)
     assert "PRIVATE-NOTE" not in exported and SECRET_REPLY not in exported

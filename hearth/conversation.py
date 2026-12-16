@@ -9,6 +9,9 @@ from typing import Optional
 from hearth import proc, wake
 
 FINISHED, FAILED, INTERRUPTED = "finished", "failed", "interrupted"
+# What a turn can begin with. Claude Code's own events are what it tells a session of by itself, such as
+# background work that ended or a message from another session.
+PERSON, WAKE, OWN_TIME, EVENT = "person", "wake", "own time", "event"
 
 
 # Which sessions are running ------------------------------------------------------------------------
@@ -108,12 +111,13 @@ def turn(conn: sqlite3.Connection, session_id: str, prompt_id: str) -> Optional[
     return conn.execute("SELECT * FROM turns WHERE session_id=? AND prompt_id=?", (session_id, prompt_id)).fetchone()
 
 
-def begin_turn(conn: sqlite3.Connection, agent: str, session_id: str, prompt_id: str, now: float, hold) -> int:
+def begin_turn(conn: sqlite3.Connection, agent: str, session_id: str, prompt_id: str, begun_by: str, now: float,
+               hold) -> int:
     """A turn is one prompt and everything that happens until the session is idle again, so a session has
     one at a time: an earlier one still open never finished."""
     _interrupt(conn, session_id, now, hold)
-    return conn.execute("INSERT INTO turns(agent, session_id, prompt_id, started_at) VALUES (?,?,?,?)",
-                        (agent, session_id, prompt_id, now)).lastrowid
+    return conn.execute("INSERT INTO turns(agent, session_id, prompt_id, begun_by, started_at) VALUES (?,?,?,?,?)",
+                        (agent, session_id, prompt_id, begun_by, now)).lastrowid
 
 
 def end_turn(conn: sqlite3.Connection, turn_id: int, outcome: str, now: float, hold) -> None:
@@ -128,6 +132,15 @@ def end_turn(conn: sqlite3.Connection, turn_id: int, outcome: str, now: float, h
 def _interrupt(conn: sqlite3.Connection, session_id: str, now: float, hold) -> None:
     for row in conn.execute("SELECT id FROM turns WHERE session_id=? AND ended_at IS NULL", (session_id,)).fetchall():
         end_turn(conn, row["id"], INTERRUPTED, now, hold)
+
+
+def latest_turn(conn: sqlite3.Connection, session_id: str) -> Optional[sqlite3.Row]:
+    return conn.execute("SELECT * FROM turns WHERE session_id=? ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
+
+
+def latest_turn_begun_by(conn: sqlite3.Connection, agent: str, begun_by: str) -> Optional[sqlite3.Row]:
+    return conn.execute("SELECT * FROM turns WHERE agent=? AND begun_by=? ORDER BY id DESC LIMIT 1",
+                        (agent, begun_by)).fetchone()
 
 
 def recent_turns(conn: sqlite3.Connection, agent: str, limit: int) -> list:
