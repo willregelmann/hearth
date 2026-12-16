@@ -6,6 +6,7 @@ removing one takes it away, and everything reads it from there, so the files are
 import json
 import os
 import re
+import shlex
 import sys
 import time
 import tomllib
@@ -32,7 +33,7 @@ _OF_ONE_SESSION = frozenset("""
     CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_EXECPATH CLAUDE_CODE_HOST_SHORT_TEMP_DIRS CLAUDE_CODE_MESSAGING_SOCKET
     CLAUDE_CODE_MESSAGING_TOKEN CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_SESSION_ID
     CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS CLAUDE_EFFORT CLAUDE_JOB_DIR CLAUDE_PID CLAUDE_PLUGIN_DATA
-    CLAUDE_PLUGIN_ROOT CLAUDE_PROJECT_DIR HEARTH_MAIN TRACEPARENT
+    CLAUDE_PLUGIN_ROOT CLAUDE_PROJECT_DIR AGENT_MAIN_SESSION TRACEPARENT
 """.split())
 
 
@@ -42,6 +43,11 @@ class ManifestError(Exception):
 
 def claude_default_dir() -> Path:
     return Path.home() / ".claude"
+
+
+def command(python: str) -> str:
+    """The hearth command as an agent is told to write it, and as it is allowed to."""
+    return f"{shlex.quote(python)} -P -m hearth"
 
 
 @dataclass(frozen=True)
@@ -192,6 +198,8 @@ def parse(name: str, path: Path, text: str) -> Agent:
         raise ManifestError("env must be a table of strings")
     if "CLAUDE_CONFIG_DIR" in env:
         raise ManifestError("name the configuration directory with config_dir, not in env")
+    if "AGENT_MAIN_SESSION" in env:
+        raise ManifestError("AGENT_MAIN_SESSION tells one session from the others, and env is for all of them")
     claude_args = doc.get("claude_args", [])
     if not isinstance(claude_args, list) or not all(isinstance(a, str) for a in claude_args):
         raise ManifestError("claude_args must be a list of strings")

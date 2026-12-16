@@ -3,7 +3,6 @@ error and exits cleanly: it must never stop a session from starting, working or 
 record stays owed.
 """
 import json
-import shlex
 import sqlite3
 import sys
 import time
@@ -21,7 +20,7 @@ WAKES_BUDGET = 5000
 
 
 def _cli(env: Mapping[str, str]) -> str:
-    return f"{shlex.quote(env.get('HEARTH_PYTHON') or sys.executable)} -P -m hearth"
+    return agents.command(env.get("HEARTH_PYTHON") or sys.executable)
 
 
 def _adds(event: str, context: str) -> dict:
@@ -73,7 +72,7 @@ MONITOR = "Hearth: what is due in this conversation"
 
 
 def session_start(data: dict, env: Mapping[str, str], home: Home, now: float) -> Optional[dict]:
-    agent, session_id, is_main = env["HEARTH_AGENT"], data["session_id"], bool(env.get("HEARTH_MAIN"))
+    agent, session_id, is_main = env["HEARTH_AGENT"], data["session_id"], env.get("AGENT_MAIN_SESSION") == "1"
     with opened(home) as conn:
         with transaction(conn):
             conversation.started(conn, session_id=session_id, agent=agent, pid=deliver.claude_pid(env),

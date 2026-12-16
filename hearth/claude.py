@@ -4,13 +4,14 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Optional
 
 import hearth
 from hearth import page, telemetry
-from hearth.agent import Agent
+from hearth.agent import Agent, command
 from hearth.home import Config, Home
 
 PLUGIN_DIR = Path(hearth.__file__).parent / "plugin"
@@ -20,6 +21,11 @@ MANAGED_SETTINGS = (Path("/Library/Application Support/ClaudeCode/managed-settin
 # Claude Code deletes a transcript nothing has written to for this many days, and the main conversation
 # can't be brought back without its own.
 KEEP_TRANSCRIPTS_DAYS = 36500
+# Auto mode's own rules allow Claude Code's scheduling tools. This takes their place, and without this
+# sentence it can be taken for an agent escaping its oversight.
+WAKES = ("Waiting with wakes: running `{command} wake`, with its own options, to set, list or cancel the agent's own "
+         "wakes. This is how the agent is meant to wait, in place of CronCreate and ScheduleWakeup. It covers that one "
+         "command and nothing chained to it, piped into it or substituted in it")
 
 
 _JOB = re.compile(r"backgrounded\W+([0-9a-f]{8})\b")
@@ -143,9 +149,10 @@ class Claude:
         return {
             "enabledPlugins": {p["id"]: p["id"] in declared for p in self.installed_plugins()},
             "env": {**self.agent.identity(self.home), **telemetry.identity(self.env, self.agent.name),
-                    "HEARTH_MAIN": "1" if main else ""},
+                    **({"AGENT_MAIN_SESSION": "1"} if main else {})},
             "cleanupPeriodDays": KEEP_TRANSCRIPTS_DAYS,
             "worktree": {"bgIsolation": "none"},
+            "autoMode": {"allow": ["$defaults", WAKES.format(command=command(sys.executable))]},
             # Nobody may be watching the main session, and a question nobody answers holds its turn forever.
             "permissions": {"denyInsteadOfPrompting": main,
                             "allow": [f"{tool}(/{page.path(self.agent).resolve()})" for tool in ("Read", "Edit")]},

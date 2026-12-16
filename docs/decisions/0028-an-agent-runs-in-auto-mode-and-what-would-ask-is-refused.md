@@ -17,6 +17,7 @@ ADR-0025 ran every turn with permission checks bypassed, because nobody is there
 Chosen option: the second. Decided by Claude, from the owner's request to pick the mode that enforces as much as Claude Code can for a session nobody is watching (2026-12-15). It is the combination Claude Code documents for unattended sessions.
 
 * In the main conversation `denyInsteadOfPrompting` is on, so a turn never stops to wait for an answer. In a session a person opens beside it, prompts are asked as usual.
+* Auto mode refused an agent's own `hearth wake` as "Undermining Oversight" in trials. Its own rules allow the scheduling tools wakes stand in for, so Hearth adds one sentence to its allow list, for that command alone, in the settings file written for the agent.
 * The manifest can still name any mode Claude Code accepts, once: a manifest that also passes one in `claude_args` is refused.
 
 ### Consequences
