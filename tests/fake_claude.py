@@ -11,6 +11,7 @@ What it does is steered from the directory named by FAKE_CLAUDE_DIR:
   go-on          while this file exists, a turn that stopped goes on, as another plugin's hook can make it
   say-nothing    while this file exists, the hooks that say a turn ended don't run
   deaf           while this file exists, background work, monitors included, is ended
+  short-of-memory  while this file exists, so is that of every session not told to leave it alone
   signed-out     while this file exists, nobody is signed in
   untrusted      while this file exists, background sessions are refused
   stillborn      while this file exists, a background session dies before it starts
@@ -149,7 +150,8 @@ class Session:
             os.killpg(self.monitors_running.pop().pid, signal.SIGKILL)
 
     def waiting(self):
-        if there("deaf"):
+        spared = self.env.get("CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP") == "1"
+        if there("deaf") or (there("short-of-memory") and not spared):
             self.end_background_work()
         for how, origin in (("typed", {"kind": "human"}), ("sent", None)):
             given = CTRL / how / self.id
