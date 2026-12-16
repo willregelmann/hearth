@@ -7,6 +7,10 @@ import sys
 from conftest import agent, configure, hearth, main_session, quiet, register, status, wait_until, wakes
 
 
+# Longer than a session's monitor takes to start: until it has, the session can't be reached.
+QUIET_S = 4.0
+
+
 def kill(fake, session: str) -> None:
     """As a crash or the out-of-memory killer does: nothing in the session gets to say anything."""
     os.kill([s for s in fake.starts if s["session"] == session][-1]["pid"], signal.SIGKILL)
@@ -129,7 +133,7 @@ def test_the_main_conversation_is_the_one_a_person_cleared_it_into(home, root, f
 
 
 def test_a_cleared_main_session_is_told_its_new_id_once_nothing_is_going_on_in_it(home, root, fake, keeper):
-    configure(home, fake, quiet_s=0.5)
+    configure(home, fake, quiet_s=QUIET_S)
     register(home, root)
     keeper()
     session = main_session(home)
@@ -138,7 +142,7 @@ def test_a_cleared_main_session_is_told_its_new_id_once_nothing_is_going_on_in_i
     assert cleared["main"] == session
     fake.set("hold")
     fake.type(cleared["session"], "hello")
-    quiet(1.5)
+    quiet(QUIET_S + 1)
     assert len(fake.starts) == 2
     fake.unset("hold")
     again = wait_until(lambda: fake.starts[2:], "the session to be started again")[0]
@@ -146,7 +150,7 @@ def test_a_cleared_main_session_is_told_its_new_id_once_nothing_is_going_on_in_i
 
 
 def test_a_session_that_nothing_can_reach_is_reported_and_started_again_but_not_during_a_turn(home, root, fake, keeper):
-    configure(home, fake, quiet_s=0.5)
+    configure(home, fake, quiet_s=QUIET_S)
     register(home, root)
     keeper()
     session = main_session(home)
@@ -157,7 +161,7 @@ def test_a_session_that_nothing_can_reach_is_reported_and_started_again_but_not_
     assert "monitor" in wait_until(lambda: status(home)["main"]["lacks"], "the loss to be reported")
     hearth(home, "wake", "--agent", "ash", "--note", "are you there?")
     fake.unset("deaf")
-    quiet(1.5)
+    quiet(QUIET_S + 1)
     assert len(fake.starts) == 1
     fake.unset("hold")
     wait_until(lambda: wakes(home)["are you there?"] == "done", "the wake to get through")
