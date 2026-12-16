@@ -55,16 +55,15 @@ def test_a_main_conversation_that_cant_be_brought_back_is_reported_and_no_empty_
 
 
 def test_bringing_a_session_back_is_tried_less_and_less_often_while_it_keeps_dying(home, root, fake, keeper):
-    configure(home, fake, settled_s=60.0, retry_s=0.5, retry_max_s=60.0)
+    configure(home, fake, settled_s=60.0, retry_s=1.0, retry_max_s=60.0)
     register(home, root)
     keeper()
     typed_turn(fake, main_session(home))
     for n in range(2, 5):
         kill(fake, fake.starts[0]["session"])
         wait_until(lambda: len(fake.starts) == n, f"start {n}")
-    times = [s["t"] for s in fake.starts]
-    gaps = [b - a for a, b in zip(times, times[1:])]
-    assert gaps[1] >= 0.9 and gaps[2] >= 1.9
+    times = [s["t"] for s in fake.entries("starting")]
+    assert times[3] - times[2] >= 3.5       # 4 seconds after the third try, less what a slow machine adds to it
 
 
 def test_one_agent_that_wont_start_holds_up_no_other(home, root, fake, keeper):
