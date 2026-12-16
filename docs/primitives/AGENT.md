@@ -1,6 +1,6 @@
 # Agent
 
-A registered Claude Code agent: a name and a manifest. The manifest is the whole of the agent as Hearth knows it: the folder its main [conversation](CONVERSATION.md) works in, the Claude Code configuration directory it uses, an optional model, the permission mode it runs with, extra environment, what it may do and how many turns it gets unasked, when it is given [time of its own](../capabilities/GIVE-TIME.md), and the plugins it loads with the options each needs. What the agent says about itself is its [page](PAGE.md). Everything else it is lives in Claude Code, in that configuration directory.
+A registered Claude Code agent: a name and a manifest. The manifest is the whole of the agent as Hearth knows it: the folder its main [conversation](CONVERSATION.md) works in, the Claude Code configuration directory it uses, an optional model, the permission mode it runs with, extra environment, what it may do and how many turns it gets unasked, how its owner is [told](../capabilities/TELL.md) when it stops working, when it is given [time of its own](../capabilities/GIVE-TIME.md), and the plugins it loads with the options each needs. What the agent says about itself is its [page](PAGE.md). Everything else it is lives in Claude Code, in that configuration directory.
 
 All of a home's agents run as one OS user. What keeps them apart is configuration, not custody: each has its own configuration directory unless its manifest points somewhere else, and nothing stops one from reading another's files or credentials.
 

@@ -86,7 +86,23 @@ DROP TABLE old_wakes;
 DROP TABLE conversations;
 """
 # What has changed in the schema since, in order. Each is made once, in a new store as in an old one.
-CHANGES = ("ALTER TABLE turns ADD COLUMN begun_by TEXT",)
+CHANGES = (
+    "ALTER TABLE turns ADD COLUMN begun_by TEXT",
+    "ALTER TABLE turns ADD COLUMN error TEXT",
+    """CREATE TABLE problems (
+        agent TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        since REAL NOT NULL,
+        text TEXT NOT NULL,
+        over_at REAL,
+        told_at REAL,
+        tries INTEGER NOT NULL DEFAULT 0,
+        retry_at REAL,
+        failure TEXT,
+        PRIMARY KEY (agent, kind)
+    )""",
+    "ALTER TABLE turns ADD COLUMN error_text TEXT",
+)
 VERSION = 1 + len(CHANGES)
 
 

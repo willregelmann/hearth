@@ -7,12 +7,13 @@ the plugin directories a session is given, prompts that start a turn or join the
 
 What it does is steered from the directory named by FAKE_CLAUDE_DIR:
   hold           while this file exists, a turn goes on
-  fail           while this file exists, turns end in an API error
+  fail           while this file exists, turns end in an API error, the one it names if any
   go-on          while this file exists, a turn that stopped goes on, as another plugin's hook can make it
   say-nothing    while this file exists, the hooks that say a turn ended don't run
   deaf           while this file exists, background work, monitors included, is ended
   short-of-memory  while this file exists, so is that of every session not told to leave it alone
   signed-out     while this file exists, nobody is signed in
+  expires        when the sign-in runs out
   untrusted      while this file exists, background sessions are refused
   stillborn      while this file exists, a background session dies before it starts
   sent/<id>      a prompt that session gets from something other than a person, with nothing to show it
@@ -195,9 +196,11 @@ class Session:
 
     def stop_turn(self, prompt_id: str) -> None:
         failed = there("fail")
+        error = (CTRL / "fail").read_text() or "server_error" if failed else None
         if not there("say-nothing"):
-            self.hooks("StopFailure" if failed else "Stop", prompt_id=prompt_id, last_assistant_message="SECRET-REPLY-TEXT",
-                       **({"error": "server_error"} if failed else {}))
+            self.hooks("StopFailure" if failed else "Stop", prompt_id=prompt_id,
+                       **({"error": error, "last_assistant_message": f"API Error: {error}"} if failed else
+                          {"last_assistant_message": "SECRET-REPLY-TEXT"}))
         log("turn-end", session=self.id, prompt_id=prompt_id, failed=failed)
 
     def clear(self) -> None:
@@ -310,6 +313,8 @@ def main(argv: list) -> int:
     if argv[:1] == ["plugin"]:
         return plugin_command(argv[1:])
     if argv[:2] == ["auth", "status"]:
+        print(json.dumps({"loggedIn": not there("signed-out"), "loginExpiresAt": (CTRL / "expires").read_text()}
+                         if there("expires") else {"loggedIn": not there("signed-out")}))
         return 1 if there("signed-out") else 0
     if argv[:1] == ["agents"]:
         jobs = [job_of(p.name) for p in (CTRL / "jobs").glob("[!.]*")] if there("jobs") else []

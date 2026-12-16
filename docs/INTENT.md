@@ -8,4 +8,6 @@ An agent that exists only while a person types is half an agent. The alarm it se
 
 Claude Code can run a session in the background, let a person join and leave it, and start a turn in it when something happens. Hearth adds what that leaves out: the session is brought back when it stops, as the same conversation, and what the agent was to be told is written down, so that being down makes it late and not lost. It also gives an agent time of its own, when nobody has asked it for anything. Agents are registered with a manifest and run with exactly the plugins they declare. Whatever else an agent needs, such as a memory or a way to talk to people, comes from those plugins, and Hearth doesn't know which they are.
 
-If an agent's main conversation is quietly replaced by an empty one, if it stays down and nothing says so, or if an accepted wake is lost, Hearth has failed at what it exists to do.
+When an agent stops working, its owner hears of it.
+
+If an agent's main conversation is quietly replaced by an empty one, if it stays down and its owner isn't told, or if an accepted wake is lost, Hearth has failed at what it exists to do.

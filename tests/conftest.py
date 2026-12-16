@@ -32,8 +32,8 @@ class FakeClaude:
         self.path.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE}" "$@"\n')
         self.path.chmod(0o755)
 
-    def set(self, name: str) -> None:
-        (self.dir / name).touch()
+    def set(self, name: str, text: str = "") -> None:
+        (self.dir / name).write_text(text)
 
     def unset(self, name: str) -> None:
         (self.dir / name).unlink(missing_ok=True)

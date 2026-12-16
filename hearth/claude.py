@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -96,6 +97,15 @@ class Claude:
 
     def signed_in(self) -> bool:
         return self._run("auth", "status").returncode == 0
+
+    def sign_in_ended(self, now: float) -> bool:
+        """Whether nobody is signed in, or the sign-in has run out."""
+        done = self._run("auth", "status")
+        try:
+            expires = datetime.fromisoformat(json.loads(done.stdout)["loginExpiresAt"]).timestamp()
+        except (ValueError, KeyError, TypeError):
+            expires = None      # not every way of signing in runs out
+        return done.returncode != 0 or (expires is not None and expires <= now)
 
     # Sessions ------------------------------------------------------------------------------------
 

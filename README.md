@@ -34,6 +34,58 @@ An agent has a configuration directory of its own, so it has to be signed in onc
 - `agent ash --new` begins a new main conversation.
 - `hearth keep` keeps every registered agent's main conversation running, and tries less and less often when one won't start. It also starts a session again that nothing due can reach any more, or that you cleared, once nothing has happened in it for a while; if you had it open, join it again. The conversations don't depend on it: they go on while it is stopped. [deploy/](deploy/README.md) has files for running it under launchd and systemd.
 
+### Setting up an agent with plugins, step by step
+
+On your own machine. For Linux with each agent as its own user, [deploy/](deploy/README.md) has the commands for steps 1, 3, 4 and 7.
+
+1. **Install Hearth** and check that a login shell finds both programs, which the service needs:
+
+   ```
+   uv tool install git+https://github.com/willregelmann/hearth
+   zsh -lc 'command -v hearth claude'
+   ```
+
+2. **Write the manifest**, `ash.toml`, with the agent's plugins and what each is configured with, such as a server's address:
+
+   ```toml
+   model = "sonnet"
+
+   [[marketplace]]
+   source = "OWNER/REPO"
+
+   [[plugin]]
+   id = "NAME@MARKETPLACE"
+   options = {server = "https://memory.example.com"}
+
+   [own_time]
+   every = "4h"
+   between = ["09:00", "22:00"]
+   ```
+
+3. **Register it and install its plugins.** `--page` is optional.
+
+   ```
+   hearth agent add ash --manifest ash.toml --page page.md
+   hearth agent install ash
+   ```
+
+4. **Trust its folder and sign it in.** This opens a session as the agent. Accept the trust prompt, then use `/login`. Without a `workdir` in the manifest, the folder is this one:
+
+   ```
+   cd ~/.hearth/agents/ash/work && agent ash --here
+   ```
+
+5. **Connect each plugin that has a server**, as its own documentation says. One that says it works on the configuration directory means the agent's, `~/.hearth/agents/ash/claude`, not `~/.claude`. Run its commands with `CLAUDE_CONFIG_DIR` set to that directory. Some finish setting up only after their first session, so leave this session and open another once they are connected.
+
+6. **Start it** with `agent ash`, and leave again. It keeps running.
+
+7. **Keep it running** with the service in [deploy/](deploy/README.md).
+
+8. **Check it.**
+   - `hearth status` says that `hearth keep` is running, the main conversation is running and each plugin loads.
+   - `hearth wake --agent ash --note "say hello"` gives a finished turn on `hearth status` within a minute, and the reply when you join.
+   - Kill the session's process, or restart the machine. `hearth status` shows the same conversation running again.
+
 ### The manifest
 
 An agent is a name and a manifest, a TOML file at `agents/ash/agent.toml` in Hearth's home. `hearth agent add` writes it, from options or from a file (`--manifest file.toml`, or `-` for standard input). After editing it, run `hearth agent reload ash`, which brings the main conversation back with the manifest as it is now.
@@ -46,6 +98,8 @@ permission_mode = "auto"        # any mode Claude Code accepts; this is the defa
 unasked_turns_a_day = 100       # how many turns a day can begin without a person typing; this is the default
 may = ["..."]                   # what the agent is told it may do without asking; replaces the default list
 needs_a_yes = ["..."]           # what needs your yes first; replaces the default list
+tell = "notify-me"              # run when the agent stops working, and when that is over
+silent_after = "2d"             # finishing no turn for this long is a problem; default: never
 claude_args = []                # extra arguments for every session
 
 [own_time]                      # time of its own; without this table it gets none
@@ -120,6 +174,20 @@ What Hearth passes on from someone is marked as theirs: `<said by="NAME" id="ID"
 ## Status
 
 `hearth status` shows, for each agent, whether its main conversation is running and can be reached and if not why, the sessions beside it, its plugins, the wakes it is owed and what each is waiting for, and its recent turns. `--json` is for scripts. What was said is never shown.
+
+## Hearing that an agent has stopped
+
+While `hearth keep` runs, it runs the manifest's `tell` command when one of these begins, and again when it is over:
+
+| `HEARTH_PROBLEM` | What it means |
+|---|---|
+| `down` | The main conversation can't be kept running |
+| `signed-out` | The agent has to be signed in again |
+| `failing` | Several turns in a row have failed, as they do at your plan's limit |
+| `limit` | The agent has had its day's turns that nobody typed |
+| `silent` | No turn has finished for as long as `silent_after` |
+
+The news is on the command's standard input. `HEARTH_PROBLEM_STATE` is `began` or `over`, and `HEARTH_AGENT` names the agent. The command runs with `sh` in the agent's directory in Hearth's home, for at most 30 seconds. One that fails is tried again later and shows on `hearth status`. Nothing is told while `hearth keep` itself isn't running.
 
 ## Telemetry
 
