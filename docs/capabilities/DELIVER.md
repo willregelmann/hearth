@@ -8,6 +8,7 @@ What the agent does with a wake is the agent's judgment. That it is shown, and t
 
 - **What is recorded as shown to a turn is what that turn was shown.**
 - **A signal alone changes nothing: a wake that was signalled and not shown is still due.** A signal that comes when nothing is due starts no turn.
+- **After a turn fails, nothing that is due is given another until a delay has passed, which doubles with each failure in a row, up to a cap.** The delay is the agent's as a whole, however much is due. A turn a person begins never waits for it.
 - Everything due for a conversation is shown together, each wake whole. What doesn't fit in one turn is shown in the next.
 - A turn is told each wake's source and note, whether it may have been shown before, and how late it is.
 - **A note is marked as the words of whoever wrote it, the agent's own included, and as the same words each time it is shown.**

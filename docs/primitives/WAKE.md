@@ -24,4 +24,4 @@ stateDiagram-v2
 - A wake that may have been shown before says so.
 - A wake is shown in the conversation it is for while that is running, and in the main one otherwise.
 - A wake with a key its source has already used for that agent is acknowledged as a duplicate and raises nothing, however long ago the first was accepted. Only long-finished wakes are ever forgotten.
-- The operator, or the agent a wake is for, can list wakes and cancel a pending one. A cancel carries a reason and who cancelled it, both kept with the wake and shown wherever it is listed. A wake that a turn is being shown is not cancelled, and the refusal says so.
+- The operator can list any wake and cancel a pending one, and an agent only its own. A listed wake says who set it. A cancel carries a reason and who cancelled it, both kept with the wake and shown wherever it is listed. A wake that a turn is being shown is not cancelled, and the refusal says so.

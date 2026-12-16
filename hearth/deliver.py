@@ -11,7 +11,7 @@ from typing import Callable, Mapping, Optional
 
 from hearth import agent as agents
 from hearth import conversation, own_time, proc, wake
-from hearth.db import opened
+from hearth.db import opened, transaction
 from hearth.home import Config, Home
 from hearth.said import said
 from hearth.times import duration, stamp
@@ -33,26 +33,28 @@ def is_signal(prompt: str) -> bool:
 
 
 def came_from(prompt: str) -> str:
-    """Who began a turn with this prompt. Claude Code wraps each of its own events in one of these tags."""
+    """Who seems to have begun a turn with this prompt. Claude Code wraps most of its own events in one of these
+    tags. What has neither counts as a person's until the turn ends, because only then does Claude Code say who
+    sent it, and turning a person away would lose what they wrote."""
     return conversation.EVENT if prompt.startswith(("<task-notification>", "<cross-session-message ")) else conversation.PERSON
 
 
-def due_here(conn: sqlite3.Connection, agent: str, session_id: str, now: float) -> list:
+def due_here(conn: sqlite3.Connection, config: Config, agent: str, session_id: str, now: float) -> list:
     """The due wakes that are this session's to show: its own, and in the main conversation also those of
-    sessions that are not running."""
-    due = wake.due(conn, agent, now)
-    main = conversation.main(conn, agent) if due else None
-    if main is None or main["session_id"] != session_id:
+    sessions that are not running. None are while the agent rests after a failure."""
+    due = wake.due(conn, agent, now) if now >= conversation.rests_until(conn, agent, config.delay) else []
+    if not conversation.is_main(conn, agent, session_id):
         return [w for w in due if w["session_id"] == session_id]
     elsewhere = {r["session_id"] for r in conversation.running(conn, agent)} - {session_id}
     return [w for w in due if w["session_id"] not in elsewhere]
 
 
-def has_own_time(conn: sqlite3.Connection, home: Home, agent: str, session_id: str, now: float) -> bool:
+def has_own_time(conn: sqlite3.Connection, home: Home, config: Config, agent: str, session_id: str, now: float) -> bool:
     """Whether the agent is to be given time of its own here. A manifest that can't be read gives none; the
     keeper reports it."""
     try:
-        return own_time.is_due(conn, agents.load(home, agent), session_id, now)
+        return (now >= conversation.rests_until(conn, agent, config.delay)
+                and own_time.is_due(conn, agents.load(home, agent), session_id, now))
     except agents.ManifestError:
         return False
 
@@ -67,12 +69,16 @@ def is_spent(conn: sqlite3.Connection, home: Home, agent: str, now: float) -> bo
     return conversation.unasked_today(conn, agent, now) >= limit
 
 
-def due_now(conn: sqlite3.Connection, home: Home, agent: str, session_id: str, now: float) -> frozenset:
-    """Everything the session is to be signalled for. A signal that would be refused is not sent."""
-    if is_spent(conn, home, agent, now):
-        return frozenset()
-    wakes = frozenset(w["id"] for w in due_here(conn, agent, session_id, now))
-    return wakes or frozenset(["own time"] if has_own_time(conn, home, agent, session_id, now) else [])
+def due_now(conn: sqlite3.Connection, home: Home, config: Config, agent: str, session_id: str, now: float) -> frozenset:
+    """Everything the session is to be signalled for. A signal also settles whether a turn is still under
+    way: it joins one that is, and comes as a prompt of its own when the turn is over. One that could only
+    be refused is not sent."""
+    due = {"turn"} if conversation.may_be_over(conn, session_id, now - config.check_turn_s) else set()
+    if not is_spent(conn, home, agent, now):
+        due.update(w["id"] for w in due_here(conn, config, agent, session_id, now))
+        if not due and has_own_time(conn, home, config, agent, session_id, now):
+            due.add("own time")
+    return frozenset(due)
 
 
 def show(w: sqlite3.Row, session_id: str, now: float) -> str:
@@ -126,7 +132,10 @@ def watch(home: Home, config: Config, env: Mapping[str, str], emit: Callable[[st
                     return
                 look_at = now + GONE_EVERY_S
             here = conversation.in_process(conn, pid)
-            due = due_now(conn, home, agent, here["session_id"], now) if here else frozenset()
+            if here and here["monitor_pid"] != os.getpid():
+                with transaction(conn):
+                    conversation.monitored(conn, here["session_id"], os.getpid())
+            due = due_now(conn, home, config, agent, here["session_id"], now) if here else frozenset()
             if due and (due != signaled or now >= repeat_at):
                 repeat = FIRST_REPEAT_S if due != signaled else min(repeat * 2, LAST_REPEAT_S)
                 repeat_at = now + repeat

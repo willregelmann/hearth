@@ -27,6 +27,18 @@ def is_running(row: Optional[sqlite3.Row]) -> bool:
     return has_process(row) and row["ended_at"] is None
 
 
+def is_monitored(row: Optional[sqlite3.Row]) -> bool:
+    """Whether the plugin's monitor is at work in the session, which is the only way in for what is due."""
+    return is_running(row) and row["monitor_pid"] is not None and proc.is_same_process(row["monitor_pid"],
+                                                                                      row["monitor_pstart"])
+
+
+def monitored(conn: sqlite3.Connection, session_id: str, pid: int) -> None:
+    """The monitor with this process id is at work in the session."""
+    conn.execute("UPDATE sessions SET monitor_pid=?, monitor_pstart=? WHERE session_id=?",
+                 (pid, proc.start_time(pid), session_id))
+
+
 def session(conn: sqlite3.Connection, session_id: Optional[str]) -> Optional[sqlite3.Row]:
     return conn.execute("SELECT * FROM sessions WHERE session_id=?", (session_id,)).fetchone()
 
@@ -42,24 +54,26 @@ def in_process(conn: sqlite3.Connection, pid: int) -> Optional[sqlite3.Row]:
                         (pid,)).fetchone()
 
 
-def started(conn: sqlite3.Connection, *, session_id: str, agent: str, pid: int, transcript: Optional[str],
-            is_main: bool, now: float, hold) -> None:
+def started(conn: sqlite3.Connection, *, session_id: str, agent: str, pid: int, named_main: Optional[str],
+            now: float, hold) -> None:
     """A session started, came back, or took over its process from another; one that only says so again,
-    as after a compaction, is as it was. ``is_main`` makes it the agent's main conversation, which is how
-    that follows a person who clears it."""
+    as after a compaction, is as it was. The one that takes over the main session's process is the main one
+    from then on, which is how that follows a person who clears it. ``named_main`` is the session its
+    process was told is the main one."""
     pstart = proc.start_time(pid)
     before = session(conn, session_id)
     if is_running(before) and (before["pid"], before["pstart"]) == (pid, pstart):
         return
+    main_one = main(conn, agent)
+    last = session(conn, main_one["session_id"]) if main_one else None
+    if last is not None and (last["pid"], last["pstart"]) == (pid, pstart):
+        set_main(conn, agent, session_id)
     _interrupt(conn, session_id, now, hold)
     for other in conn.execute("SELECT session_id FROM sessions WHERE pid=? AND ended_at IS NULL AND session_id<>?",
                               (pid, session_id)).fetchall():
         ended(conn, other["session_id"], pid, now, hold)
-    conn.execute("INSERT OR REPLACE INTO sessions(session_id, agent, pid, pstart, transcript, started_at) "
-                 "VALUES (?,?,?,?,?,?)", (session_id, agent, pid, pstart, transcript, now))
-    if is_main:
-        conn.execute("INSERT INTO mains(agent, session_id) VALUES (?,?) "
-                     "ON CONFLICT(agent) DO UPDATE SET session_id=excluded.session_id", (agent, session_id))
+    conn.execute("INSERT OR REPLACE INTO sessions(session_id, agent, pid, pstart, named_main, started_at) "
+                 "VALUES (?,?,?,?,?,?)", (session_id, agent, pid, pstart, named_main, now))
 
 
 def ended(conn: sqlite3.Connection, session_id: str, pid: int, now: float, hold) -> None:
@@ -79,6 +93,33 @@ def settle_gone(conn: sqlite3.Connection, agent: str, now: float, hold) -> None:
 
 def main(conn: sqlite3.Connection, agent: str) -> Optional[sqlite3.Row]:
     return conn.execute("SELECT * FROM mains WHERE agent=?", (agent,)).fetchone()
+
+
+def set_main(conn: sqlite3.Connection, agent: str, session_id: str) -> None:
+    conn.execute("INSERT INTO mains(agent, session_id) VALUES (?,?) "
+                 "ON CONFLICT(agent) DO UPDATE SET session_id=excluded.session_id", (agent, session_id))
+
+
+def is_main(conn: sqlite3.Connection, agent: str, session_id: str) -> bool:
+    row = main(conn, agent)
+    return row is not None and row["session_id"] == session_id
+
+
+def lacks(row: sqlite3.Row) -> Optional[str]:
+    """What the main session, which is running, needs a new start for."""
+    if not is_monitored(row):
+        return "nothing that is due reaches it, because Hearth's monitor is not running in it"
+    if row["named_main"] != row["session_id"]:
+        return "other plugins can't tell that it is the main one, because it was cleared since it started"
+    return None
+
+
+def quiet_since(conn: sqlite3.Connection, row: sqlite3.Row) -> Optional[float]:
+    """When something last happened in the session. None while a turn is under way in it."""
+    last = conn.execute("SELECT * FROM turns WHERE session_id=? ORDER BY id DESC LIMIT 1", (row["session_id"],)).fetchone()
+    if last is None:
+        return row["started_at"]
+    return None if last["ended_at"] is None else max(row["started_at"], last["ended_at"])
 
 
 def begin_anew(conn: sqlite3.Connection, agent: str) -> None:
@@ -112,13 +153,40 @@ def turn(conn: sqlite3.Connection, session_id: str, prompt_id: str) -> Optional[
     return conn.execute("SELECT * FROM turns WHERE session_id=? AND prompt_id=?", (session_id, prompt_id)).fetchone()
 
 
-def begin_turn(conn: sqlite3.Connection, agent: str, session_id: str, prompt_id: str, begun_by: str, now: float,
-               hold) -> int:
+def close_others(conn: sqlite3.Connection, session_id: str, prompt_id: str, now: float, hold) -> None:
     """A turn is one prompt and everything that happens until the session is idle again, so a session has
-    one at a time: an earlier one still open never finished."""
-    _interrupt(conn, session_id, now, hold)
-    return conn.execute("INSERT INTO turns(agent, session_id, prompt_id, begun_by, started_at) VALUES (?,?,?,?,?)",
-                        (agent, session_id, prompt_id, begun_by, now)).lastrowid
+    one at a time: when this prompt comes, any other still open is over and never said that it finished."""
+    for row in _open_turns(conn, session_id):
+        if row["prompt_id"] != prompt_id:
+            end_turn(conn, row["id"], INTERRUPTED, now, hold)
+
+
+def begin_turn(conn: sqlite3.Connection, agent: str, session_id: str, prompt_id: str, begun_by: str,
+               now: float) -> int:
+    """The turn is under way with this prompt: it begins, or a prompt has joined it. One that had stopped
+    and is joined goes on."""
+    conn.execute("INSERT INTO turns(agent, session_id, prompt_id, begun_by, started_at, heard_at) VALUES (?,?,?,?,?,?) "
+                 "ON CONFLICT(session_id, prompt_id) DO UPDATE SET heard_at=excluded.heard_at, ended_at=NULL, outcome=NULL",
+                 (agent, session_id, prompt_id, begun_by, now, now))
+    return turn(conn, session_id, prompt_id)["id"]
+
+
+def may_be_over(conn: sqlite3.Connection, session_id: str, heard_before: float) -> bool:
+    """Whether a turn is open that nothing has been heard of since then. Its end may not have been recorded."""
+    return any(row["heard_at"] <= heard_before for row in _open_turns(conn, session_id))
+
+
+def rests_until(conn: sqlite3.Connection, agent: str, delay) -> float:
+    """When the agent may next be given a turn. What makes one turn fail, such as a plan's limit, mostly
+    makes the next one fail too, so it is left alone for longer with each failure in a row."""
+    failed, last = conn.execute(
+        "SELECT count(*), max(ended_at) FROM turns WHERE agent=? AND outcome=? AND id > "
+        "COALESCE((SELECT max(id) FROM turns WHERE agent=? AND outcome=?), 0)", (agent, FAILED, agent, FINISHED)).fetchone()
+    return last + delay(failed) if failed else 0.0
+
+
+def began_with(conn: sqlite3.Connection, turn_id: int, begun_by: str) -> None:
+    conn.execute("UPDATE turns SET begun_by=? WHERE id=?", (begun_by, turn_id))
 
 
 def end_turn(conn: sqlite3.Connection, turn_id: int, outcome: str, now: float, hold) -> None:
@@ -130,13 +198,13 @@ def end_turn(conn: sqlite3.Connection, turn_id: int, outcome: str, now: float, h
         wake.release(conn, turn_id, now, hold)
 
 
+def _open_turns(conn: sqlite3.Connection, session_id: str) -> list:
+    return conn.execute("SELECT * FROM turns WHERE session_id=? AND ended_at IS NULL", (session_id,)).fetchall()
+
+
 def _interrupt(conn: sqlite3.Connection, session_id: str, now: float, hold) -> None:
-    for row in conn.execute("SELECT id FROM turns WHERE session_id=? AND ended_at IS NULL", (session_id,)).fetchall():
+    for row in _open_turns(conn, session_id):
         end_turn(conn, row["id"], INTERRUPTED, now, hold)
-
-
-def latest_turn(conn: sqlite3.Connection, session_id: str) -> Optional[sqlite3.Row]:
-    return conn.execute("SELECT * FROM turns WHERE session_id=? ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
 
 
 def latest_turn_begun_by(conn: sqlite3.Connection, agent: str, begun_by: str) -> Optional[sqlite3.Row]:
