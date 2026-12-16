@@ -78,6 +78,7 @@ def test_registering_reloading_and_removing_one_agent_leaves_another_agents_turn
     register(home, root, "wren")
     main_session(home, "wren")
     hearth(home, "agent", "reload", "wren")
+    assert len(fake.starts) == 3
     hearth(home, "agent", "remove", "wren")
     quiet()
     fake.unset("hold")

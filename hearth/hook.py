@@ -86,6 +86,18 @@ def show_page(data: dict, env: Mapping[str, str], home: Home, now: float) -> dic
     return _adds("SessionStart", page.show(agents.load(home, env["HEARTH_AGENT"])))
 
 
+def show_leave(data: dict, env: Mapping[str, str], home: Home, now: float) -> dict:
+    agent = agents.load(home, env["HEARTH_AGENT"])
+    return _adds("SessionStart", "\n".join((
+        "What you may do without asking:", *(f"- {line}" for line in agent.may),
+        "What needs your owner's yes first:", *(f"- {line}" for line in agent.needs_a_yes),
+        "A yes is for the one thing it was given for, and counts when a person types it in this conversation. Ask, "
+        "and get on with something else meanwhile. Claude Code judges your actions by rules of its own as well, and "
+        "may refuse one that is listed as yours to do. Don't look for a way round a refusal: say what was refused.",
+        f"At most {agent.unasked_turns_a_day} of your turns a day can begin without a person typing. After that, "
+        "wakes wait for the next day. Hearth keeps the count, so whatever it shows you is within it.")))
+
+
 def session_end(data: dict, env: Mapping[str, str], home: Home, now: float) -> None:
     with opened(home) as conn, transaction(conn):
         conversation.ended(conn, data["session_id"], deliver.claude_pid(env), now, home.config(env).delay)
@@ -93,11 +105,14 @@ def session_end(data: dict, env: Mapping[str, str], home: Home, now: float) -> N
 
 def prompt(data: dict, env: Mapping[str, str], home: Home, now: float) -> Optional[dict]:
     """A prompt is about to start a turn, or to join the one under way. A signal brings what is due with it,
-    and one that comes when nothing is due any more starts no turn."""
+    and one that comes when nothing is due any more starts no turn. Nor does anything but a person, once the
+    agent has had its turns for the day."""
     agent, session_id, prompt_id = env["HEARTH_AGENT"], data["session_id"], data["prompt_id"]
     with opened(home) as conn, transaction(conn):
         turn = conversation.turn(conn, session_id, prompt_id)
         text, wakes, begun_by, before = None, [], deliver.came_from(data.get("prompt", "")), None
+        if turn is None and begun_by != conversation.PERSON and deliver.is_spent(conn, home, agent, now):
+            return _refuses("This agent has had as many turns today as its manifest allows without a person typing.")
         if deliver.is_signal(data.get("prompt", "")):
             due = deliver.due_here(conn, agent, session_id, now)
             if due:
@@ -140,7 +155,7 @@ EVENTS = {
 
 
 # What has a hook of its own because Claude Code limits what one may say, by the argument that asks for it.
-PARTS = {"page": show_page}
+PARTS = {"page": show_page, "leave": show_leave}
 
 
 def run(stdin_text: str, env: Mapping[str, str], part: Optional[str] = None) -> int:

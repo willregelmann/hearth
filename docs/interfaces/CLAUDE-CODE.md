@@ -15,6 +15,7 @@ What Hearth asks of Claude Code, the one program it wraps and the only product t
 
 ## Invariants
 
+- **A prompt that Claude Code makes by itself can be told from one a person typed.** Claude Code's own scheduling, whose prompts can't, is switched off.
 - **Hearth never changes Claude Code's own state: not its sign-in, not which folders it trusts, not its transcripts.** It configures sessions only by what it starts them with.
 - **What Claude Code says it started counts as started only once the session itself has reported in.**
 - **Any plugin can tell the main conversation by `AGENT_MAIN_SESSION=1`, whether or not it knows of Hearth. No other session of the agent has it, even one opened from inside the main one.**

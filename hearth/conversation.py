@@ -4,6 +4,7 @@
 Every function that changes something is called inside a ``db.transaction``.
 """
 import sqlite3
+import time
 from typing import Optional
 
 from hearth import proc, wake
@@ -141,6 +142,13 @@ def latest_turn(conn: sqlite3.Connection, session_id: str) -> Optional[sqlite3.R
 def latest_turn_begun_by(conn: sqlite3.Connection, agent: str, begun_by: str) -> Optional[sqlite3.Row]:
     return conn.execute("SELECT * FROM turns WHERE agent=? AND begun_by=? ORDER BY id DESC LIMIT 1",
                         (agent, begun_by)).fetchone()
+
+
+def unasked_today(conn: sqlite3.Connection, agent: str, now: float) -> int:
+    """The turns that began today, by the machine's own day, without a person typing."""
+    midnight = time.mktime((*time.localtime(now)[:3], 0, 0, 0, 0, 0, -1))
+    return conn.execute("SELECT count(*) FROM turns WHERE agent=? AND started_at>=? AND begun_by<>?",
+                        (agent, midnight, PERSON)).fetchone()[0]
 
 
 def recent_turns(conn: sqlite3.Connection, agent: str, limit: int) -> list:

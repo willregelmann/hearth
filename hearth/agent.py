@@ -21,10 +21,24 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 MANIFEST = "agent.toml"
 
 _TOP_KEYS = {"workdir", "config_dir", "model", "permission_mode", "env", "claude_args", "plugin", "marketplace",
-             "own_time"}
+             "own_time", "unasked_turns_a_day", "may", "needs_a_yes"}
 # What Claude Code accepts for --permission-mode.
 PERMISSION_MODES = ("acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan")
 DEFAULT_PERMISSION_MODE = "auto"
+DEFAULT_UNASKED_TURNS_A_DAY = 100
+
+MAY = (
+    "Doing anything in the agent's own working directory and in the agent's own repositories",
+    "Reading the web",
+    "Sending messages to other agents and to the agent's owner",
+)
+# Read by the model that judges the agent's actions in auto mode, as well as by the agent.
+NEEDS_A_YES = (
+    "Spending money",
+    "Contacting anyone but the agent's owner and other agents",
+    "Changing the owner's systems: anything outside the agent's own working directory and repositories",
+    "Changing the agent's own access: its manifest, its settings and permissions, its credentials, or what it is allowed to do",
+)
 
 
 # What Claude Code sets for the programs a session runs, which a session of its own must not inherit.
@@ -107,6 +121,9 @@ class Agent:
     plugins: tuple = ()
     marketplaces: tuple = ()
     own_time: Optional[OwnTime] = None
+    unasked_turns_a_day: int = DEFAULT_UNASKED_TURNS_A_DAY
+    may: tuple = MAY
+    needs_a_yes: tuple = NEEDS_A_YES
 
     def identity(self, home: Home) -> dict:
         """The variables that make a process this agent's. ``config_dir`` is the directory Claude Code is to
@@ -233,9 +250,19 @@ def parse(name: str, path: Path, text: str) -> Agent:
             raise ManifestError("each [[marketplace]] needs a source and nothing else")
         marketplaces.append(entry["source"])
 
+    limit = doc.get("unasked_turns_a_day", DEFAULT_UNASKED_TURNS_A_DAY)
+    if type(limit) is not int or limit < 0:
+        raise ManifestError("unasked_turns_a_day must be a whole number, 0 or more")
+    allowances = {}
+    for key, default in (("may", MAY), ("needs_a_yes", NEEDS_A_YES)):
+        allowances[key] = tuple(doc.get(key, default)) if isinstance(doc.get(key, []), list) else ("",)
+        if not all(isinstance(line, str) and line.strip() for line in allowances[key]):
+            raise ManifestError(f"{key} must be a list of sentences")
+
     return Agent(name=name, manifest=path, workdir=workdir, config_dir=config_dir, model=model, env=env,
                  claude_args=tuple(claude_args), permission_mode=permission_mode, plugins=tuple(plugins),
-                 marketplaces=tuple(marketplaces), own_time=_own_time(doc["own_time"]) if "own_time" in doc else None)
+                 marketplaces=tuple(marketplaces), own_time=_own_time(doc["own_time"]) if "own_time" in doc else None,
+                 unasked_turns_a_day=limit, **allowances)
 
 
 def _own_time(table) -> OwnTime:

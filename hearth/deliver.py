@@ -57,8 +57,20 @@ def has_own_time(conn: sqlite3.Connection, home: Home, agent: str, session_id: s
         return False
 
 
+def is_spent(conn: sqlite3.Connection, home: Home, agent: str, now: float) -> bool:
+    """Whether the agent has had all the turns nobody typed that it gets today. While its manifest can't be
+    read it gets as many as one that names no limit."""
+    try:
+        limit = agents.load(home, agent).unasked_turns_a_day
+    except agents.ManifestError:
+        limit = agents.DEFAULT_UNASKED_TURNS_A_DAY
+    return conversation.unasked_today(conn, agent, now) >= limit
+
+
 def due_now(conn: sqlite3.Connection, home: Home, agent: str, session_id: str, now: float) -> frozenset:
-    """Everything the session is to be signalled for."""
+    """Everything the session is to be signalled for. A signal that would be refused is not sent."""
+    if is_spent(conn, home, agent, now):
+        return frozenset()
     wakes = frozenset(w["id"] for w in due_here(conn, agent, session_id, now))
     return wakes or frozenset(["own time"] if has_own_time(conn, home, agent, session_id, now) else [])
 
