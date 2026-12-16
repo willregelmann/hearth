@@ -1,37 +1,44 @@
 """Agent: a registered Claude Code agent, which is its name and its manifest (docs/primitives/AGENT.md).
 
 The manifest is a TOML file at ``<home>/agents/<name>/agent.toml``. Registering an agent puts it there,
-removing one takes it away, and the gateway reads it from there, so the files are the registry.
+removing one takes it away, and everything reads it from there, so the files are the registry.
 """
 import json
 import os
 import re
-import shlex
-import subprocess
-import tempfile
 import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Mapping, Optional, Union
+from typing import Mapping, Optional
 
 from hearth.home import Home
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 MANIFEST = "agent.toml"
-DEFAULT_TIMEOUT_S = 1800.0
-DEFAULT_CHECK_TIMEOUT_S = 60.0
 
-_TOP_KEYS = {"workdir", "config_dir", "model", "permission_mode", "env", "turn_timeout", "claude_args", "plugin",
-             "marketplace", "check"}
-# What Claude Code accepts for --permission-mode. Turns are permissive unless the manifest names another
-# (docs/primitives/AGENT.md).
+_TOP_KEYS = {"workdir", "config_dir", "model", "permission_mode", "env", "claude_args", "plugin", "marketplace"}
+# What Claude Code accepts for --permission-mode.
 PERMISSION_MODES = ("acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan")
-DEFAULT_PERMISSION_MODE = "bypassPermissions"
+DEFAULT_PERMISSION_MODE = "auto"
+
+
+# What Claude Code sets for the programs a session runs, which a session of its own must not inherit.
+_OF_ONE_SESSION = frozenset("""
+    CLAUDECODE CLAUDE_CODE_BRIDGE_SESSION_ID CLAUDE_CODE_CHILD_NOTES_DIR CLAUDE_CODE_CHILD_SESSION
+    CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_EXECPATH CLAUDE_CODE_HOST_SHORT_TEMP_DIRS CLAUDE_CODE_MESSAGING_SOCKET
+    CLAUDE_CODE_MESSAGING_TOKEN CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_SESSION_ID
+    CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS CLAUDE_EFFORT CLAUDE_JOB_DIR CLAUDE_PID CLAUDE_PLUGIN_DATA
+    CLAUDE_PLUGIN_ROOT CLAUDE_PROJECT_DIR HEARTH_MAIN TRACEPARENT
+""".split())
 
 
 class ManifestError(Exception):
     pass
+
+
+def claude_default_dir() -> Path:
+    return Path.home() / ".claude"
 
 
 @dataclass(frozen=True)
@@ -59,14 +66,6 @@ class Plugin:
 
 
 @dataclass(frozen=True)
-class Check:
-    name: str
-    command: Union[str, tuple]
-    interval: float
-    timeout: float
-
-
-@dataclass(frozen=True)
 class Agent:
     name: str
     manifest: Path
@@ -74,24 +73,27 @@ class Agent:
     config_dir: Path
     model: Optional[str] = None
     env: Mapping[str, str] = field(default_factory=dict)
-    turn_timeout: float = DEFAULT_TIMEOUT_S
     claude_args: tuple = ()
     permission_mode: str = DEFAULT_PERMISSION_MODE
     plugins: tuple = ()
     marketplaces: tuple = ()
-    checks: tuple = ()
 
-    def environment(self, home: Home, *, turn: bool, base: Optional[Mapping[str, str]] = None) -> dict:
-        """What a program run for this agent sees. ``turn`` marks the gateway's own runs, which the
-        plugin's hooks use to tell them from a session a person has open."""
-        env = dict(os.environ if base is None else base)
-        env.update(self.env)
-        env.update(CLAUDE_CONFIG_DIR=str(self.config_dir), HEARTH_HOME=str(home.root), HEARTH_AGENT=self.name,
-                   HEARTH_PYTHON=sys.executable)
-        env.pop("HEARTH_TURN", None)
-        env.pop("HEARTH_TURN_ID", None)
-        if turn:
-            env["HEARTH_TURN"] = "1"
+    def identity(self, home: Home) -> dict:
+        """The variables that make a process this agent's. ``config_dir`` is the directory Claude Code is to
+        use, and it uses its own default only while CLAUDE_CONFIG_DIR is unset: naming the default there
+        makes it look for its sign-in and its own state somewhere else."""
+        mine = dict(self.env)
+        if self.config_dir.resolve() != claude_default_dir().resolve():
+            mine["CLAUDE_CONFIG_DIR"] = str(self.config_dir)
+        mine.update(HEARTH_HOME=str(home.root), HEARTH_AGENT=self.name, HEARTH_PYTHON=sys.executable)
+        return mine
+
+    def environment(self, home: Home, base: Optional[Mapping[str, str]] = None) -> dict:
+        """What a program run for this agent sees. It is never taken for part of whatever session, or of
+        whichever agent, Hearth was run from."""
+        base = os.environ if base is None else base
+        env = {k: v for k, v in base.items() if k not in _OF_ONE_SESSION and k != "CLAUDE_CONFIG_DIR"}
+        env.update(self.identity(home))
         return env
 
     def prepare(self) -> None:
@@ -146,12 +148,6 @@ def _path(value, base: Path, what: str) -> Path:
     return p if p.is_absolute() else (base / p)
 
 
-def _number(value, what: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-        raise ManifestError(f"{what} must be a positive number of seconds")
-    return float(value)
-
-
 def parse(name: str, path: Path, text: str) -> Agent:
     """Read a manifest. Anything it can't make sense of is an error, so a typo is never a silent default."""
     try:
@@ -170,6 +166,8 @@ def parse(name: str, path: Path, text: str) -> Agent:
     env = doc.get("env", {})
     if not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
         raise ManifestError("env must be a table of strings")
+    if "CLAUDE_CONFIG_DIR" in env:
+        raise ManifestError("name the configuration directory with config_dir, not in env")
     claude_args = doc.get("claude_args", [])
     if not isinstance(claude_args, list) or not all(isinstance(a, str) for a in claude_args):
         raise ManifestError("claude_args must be a list of strings")
@@ -179,7 +177,6 @@ def parse(name: str, path: Path, text: str) -> Agent:
     permission_mode = doc.get("permission_mode", DEFAULT_PERMISSION_MODE)
     if permission_mode not in PERMISSION_MODES:
         raise ManifestError(f"permission_mode must be one of {', '.join(PERMISSION_MODES)}")
-    timeout = _number(doc["turn_timeout"], "turn_timeout") if "turn_timeout" in doc else DEFAULT_TIMEOUT_S
 
     plugins = []
     for entry in _tables(doc, "plugin"):
@@ -204,33 +201,9 @@ def parse(name: str, path: Path, text: str) -> Agent:
             raise ManifestError("each [[marketplace]] needs a source and nothing else")
         marketplaces.append(entry["source"])
 
-    checks, seen = [], set()
-    for entry in _tables(doc, "check"):
-        unknown = sorted(set(entry) - {"name", "command", "interval", "timeout"})
-        if unknown:
-            raise ManifestError(f"[[check]] has unknown setting {', '.join(unknown)}")
-        cname = entry.get("name")
-        if not isinstance(cname, str) or not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", cname):
-            raise ManifestError("each [[check]] needs a name of letters, digits, . - and _")
-        if cname in seen:
-            raise ManifestError(f"two checks are named {cname}")
-        seen.add(cname)
-        command = entry.get("command")
-        if isinstance(command, list) and command and all(isinstance(c, str) and c for c in command):
-            command = tuple(command)
-        elif not isinstance(command, str) or not command.strip():
-            raise ManifestError(f"check {cname} needs a command, a string for the shell or a list of arguments")
-        interval = _number(entry["interval"], f"check {cname} interval") if "interval" in entry else None
-        if interval is None:
-            raise ManifestError(f"check {cname} needs an interval in seconds")
-        ctimeout = (_number(entry["timeout"], f"check {cname} timeout") if "timeout" in entry
-                    else DEFAULT_CHECK_TIMEOUT_S)
-        checks.append(Check(cname, command, interval, ctimeout))
-
     return Agent(name=name, manifest=path, workdir=workdir, config_dir=config_dir, model=model, env=env,
-                 turn_timeout=timeout, claude_args=tuple(claude_args), permission_mode=permission_mode,
-                 plugins=tuple(plugins),
-                 marketplaces=tuple(marketplaces), checks=tuple(checks))
+                 claude_args=tuple(claude_args), permission_mode=permission_mode, plugins=tuple(plugins),
+                 marketplaces=tuple(marketplaces))
 
 
 def _tables(doc: dict, key: str) -> list:
@@ -252,8 +225,8 @@ def render_default(*, workdir: Optional[str], config_dir: Optional[str], model: 
 
 
 def add(home: Home, name: str, text: str) -> Agent:
-    """Register an agent from manifest text. It is checked first and written whole, so the gateway
-    never reads half a manifest, and an agent that is already registered is left alone."""
+    """Register an agent from manifest text. It is checked first and written whole, so nothing
+    ever reads half a manifest, and an agent that is already registered is left alone."""
     check_name(name)
     directory = agent_dir(home, name)
     path = directory / MANIFEST
@@ -284,25 +257,6 @@ class PluginState:
     detail: str = ""
 
 
-def installed_plugins(claude: str, env: Mapping[str, str]) -> list:
-    """What ``claude plugin list`` finds in the configuration directory ``env`` names. Raises
-    RuntimeError when it can't say."""
-    try:
-        done = subprocess.run([claude, "plugin", "list", "--json"], capture_output=True, text=True, env=dict(env),
-                              stdin=subprocess.DEVNULL, timeout=60)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise RuntimeError(f"could not run claude plugin list: {getattr(exc, 'strerror', None) or exc}") from exc
-    if done.returncode != 0:
-        raise RuntimeError(f"claude plugin list exited {done.returncode}")
-    try:
-        found = json.loads(done.stdout)
-    except ValueError:
-        raise RuntimeError("claude plugin list printed something that isn't JSON") from None
-    if not isinstance(found, list) or not all(isinstance(p, dict) and isinstance(p.get("id"), str) for p in found):
-        raise RuntimeError("claude plugin list printed something unexpected")
-    return found
-
-
 def plugin_states(agent: Agent, installed: Optional[list], problem: Optional[str]) -> list:
     """Whether each declared plugin will load, given what is installed (None when that could not be
     found out, with ``problem`` saying why)."""
@@ -320,53 +274,3 @@ def plugin_states(agent: Agent, installed: Optional[list], problem: Optional[str
             states.append(PluginState(plugin.label, False,
                                       f"not installed in {agent.config_dir}; run: hearth agent install {agent.name}"))
     return states
-
-
-def plugin_settings(agent: Agent, installed: list) -> str:
-    """Settings that make the agent's installed plugins exactly the ones it declares: every other
-    installed plugin is switched off, and a declared one that was switched off is switched on."""
-    declared = {p.id for p in agent.plugins if p.id}
-    return json.dumps({"enabledPlugins": {p["id"]: p["id"] in declared for p in installed}}, sort_keys=True)
-
-
-SESSION_EVENTS = {"SessionStart": "session-start", "SessionEnd": "session-end"}
-RECORD_ONLY = "--record-only"
-
-
-def _is_hearths(hook: dict) -> bool:
-    command = hook.get("command", "") if isinstance(hook, dict) else ""
-    return " -m hearth hook session-" in command and RECORD_ONLY in command
-
-
-def write_session_hooks(agent: Agent, home: Home, python: str = sys.executable) -> Path:
-    """Put Hearth's record-only session hooks into the agent's configuration directory, so that a
-    session started there without Hearth is still recorded (docs/primitives/CONVERSATION.md). Only
-    Hearth's own entries are replaced; everything else in the settings file is left as it was."""
-    path = agent.config_dir / "settings.json"
-    try:
-        settings = json.loads(path.read_text()) if path.exists() else {}
-    except (OSError, ValueError) as exc:
-        raise ManifestError(f"{path}: can't be read as settings, so Hearth's session hooks were not written: {exc}") from exc
-    if not isinstance(settings, dict) or not isinstance(settings.get("hooks", {}), dict):
-        raise ManifestError(f"{path}: not a settings object with a hooks object, so Hearth's session hooks were not written")
-    hooks = settings.setdefault("hooks", {})
-    prefix = f"HEARTH_HOME={shlex.quote(str(home.root))} HEARTH_AGENT={shlex.quote(agent.name)} {shlex.quote(python)}"
-    for event, name in SESSION_EVENTS.items():
-        groups = hooks.get(event, [])
-        if not isinstance(groups, list):
-            raise ManifestError(f"{path}: hooks.{event} is not a list, so Hearth's session hooks were not written")
-        kept = []
-        for group in groups:
-            inner = group.get("hooks") if isinstance(group, dict) else None
-            if isinstance(inner, list) and inner and all(_is_hearths(h) for h in inner):
-                continue
-            kept.append(group)
-        kept.append({"hooks": [{"type": "command", "command": f"{prefix} -m hearth hook {name} {RECORD_ONLY}"}]})
-        hooks[event] = kept
-    agent.config_dir.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=agent.config_dir, prefix=".settings-")
-    with os.fdopen(fd, "w") as f:
-        json.dump(settings, f, indent=2)
-        f.write("\n")
-    os.replace(tmp, path)
-    return path

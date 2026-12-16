@@ -5,18 +5,19 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "hearth"
 version = "0.0.0"
-description = "A gateway that turns wakes into Claude Code turns, and the Claude Code plugin that goes with it."
+description = "Keeps Claude Code agents running, each in one continuous conversation."
 requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
 # Telemetry (docs/interfaces/TELEMETRY.md) is optional: without these, Hearth exports nothing.
 otel = ["opentelemetry-sdk>=1.46.1,<2", "opentelemetry-exporter-otlp-proto-http>=1.46.1,<2"]
-dev = ["pytest>=9.1.1,<10", "pytest-asyncio>=1.4.1,<2", "opentelemetry-sdk>=1.46.1,<2",
+dev = ["pytest>=9.1.1,<10", "opentelemetry-sdk>=1.46.1,<2",
        "opentelemetry-exporter-otlp-proto-http>=1.46.1,<2"]
 
 [project.scripts]
 hearth = "hearth.cli:main"
+agent = "hearth.cli:join"
 
 [tool.setuptools.packages.find]
 include = ["hearth*"]
@@ -25,10 +26,9 @@ include = ["hearth*"]
 hearth = [
     "plugin/.claude-plugin/plugin.json",
     "plugin/hooks/hooks.json",
+    "plugin/monitors/monitors.json",
     "plugin/commands/*.md",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-asyncio_mode = "auto"
-asyncio_default_fixture_loop_scope = "function"

@@ -1,6 +1,64 @@
 {
   "hooks": {
-    "SessionStart": [{"hooks": [{"type": "command", "command": "\"${HEARTH_PYTHON:-python3}\" -m hearth hook session-start"}]}],
-    "SessionEnd": [{"hooks": [{"type": "command", "command": "\"${HEARTH_PYTHON:-python3}\" -m hearth hook session-end"}]}]
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${HEARTH_PYTHON:-python3}\" -P -m hearth hook"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${HEARTH_PYTHON:-python3}\" -P -m hearth hook"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${HEARTH_PYTHON:-python3}\" -P -m hearth hook"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${HEARTH_PYTHON:-python3}\" -P -m hearth hook"
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${HEARTH_PYTHON:-python3}\" -P -m hearth hook"
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${HEARTH_PYTHON:-python3}\" -P -m hearth hook"
+          }
+        ]
+      }
+    ]
   }
 }

@@ -1,5 +1,7 @@
 # Hearth is a gateway and a Claude Code plugin; self, memory, intentions, threads, the board, watch and move leave it
 
+The first bullet's gateway, which turns wakes into turns, and the third bullet, the intent, superseded by ADR-0027.
+
 Supersedes [ADR-0001](0001-focus-is-what-am-i-in-the-middle-of-and-what-would-close-it.md), [ADR-0002](0002-five-primitives-self-apart-from-memory-intention-replaces-commitment.md), [ADR-0003](0003-faculties-and-live-turns-to-home-one-self-many-turns-to-intention.md), [ADR-0004](0004-default-audience-is-the-household-narrowed-audience-includes-only-its-recorder.md), [ADR-0008](0008-the-board-is-the-operators-surface.md), [ADR-0012](0012-an-agents-claim-of-absence-names-where-it-looked.md) and [ADR-0013](0013-the-board-is-served-by-its-own-user-and-reaches-agents-only-through-status-and-channels.md), each in whole.
 
 ## Context and Problem Statement

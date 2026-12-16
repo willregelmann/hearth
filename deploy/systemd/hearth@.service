@@ -1,7 +1,7 @@
-# One agent's gateway, run as that agent's own Linux user. The instance is the agent's name, which
-# is also its user: `systemctl enable --now hearth@wren`. See deploy/systemd/README.md.
+# Keeps one agent running as that agent's own Linux user. The instance is the user:
+# `systemctl enable --now hearth@wren`. See deploy/README.md.
 [Unit]
-Description=Hearth gateway for the agent %i
+Description=Hearth, keeping the agents of %i
 Wants=network-online.target
 After=network-online.target
 
@@ -9,18 +9,15 @@ After=network-online.target
 Type=simple
 User=%i
 Group=%i
-# Hearth keeps its state in ~/.hearth unless HEARTH_HOME says otherwise; systemd sets HOME for User=.
 WorkingDirectory=~
 Environment=PATH=/home/%i/.local/bin:/opt/hearth/bin:/usr/local/bin:/usr/bin:/bin
-# Per-agent settings (OTEL_*, a Claude Code token) go in this file, readable by the agent alone.
 EnvironmentFile=-/home/%i/.config/hearth/env
-ExecStart=/opt/hearth/bin/hearth gateway
+ExecStart=/opt/hearth/bin/hearth keep
 UMask=0077
-# SIGTERM to the gateway first, which lets a running turn finish within its shutdown grace; then
-# everything left in the unit, so no turn outlives its gateway.
-KillMode=mixed
-TimeoutStopSec=60
-Restart=on-failure
+# Claude Code's background service starts inside this unit. Only the keeper itself may be killed with it,
+# or a restart of the keeper would end every conversation it keeps.
+KillMode=process
+Restart=always
 RestartSec=5s
 
 [Install]

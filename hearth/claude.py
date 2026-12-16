@@ -1,68 +1,165 @@
-"""What Hearth asks of Claude Code, and what it makes of the answer (docs/interfaces/CLAUDE-CODE.md)."""
+"""What Hearth asks of Claude Code, and what it makes of the answers (docs/interfaces/CLAUDE-CODE.md)."""
 import json
+import os
 import re
 import shutil
-from dataclasses import dataclass
+import subprocess
+import tempfile
 from pathlib import Path
 from typing import Optional
 
 import hearth
+from hearth import telemetry
 from hearth.agent import Agent
+from hearth.home import Config, Home
 
 PLUGIN_DIR = Path(hearth.__file__).parent / "plugin"
+SCRUB = "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"
+MANAGED_SETTINGS = (Path("/Library/Application Support/ClaudeCode/managed-settings.json"),
+                    Path("/etc/claude-code/managed-settings.json"))
+# Claude Code deletes a transcript nothing has written to for this many days, and the main conversation
+# can't be brought back without its own.
+KEEP_TRANSCRIPTS_DAYS = 36500
 
 
-def program(configured: Optional[str]) -> str:
-    """Where the claude program is: configured, else on the PATH. A name that isn't found is returned
-    as it is, and running it fails visibly."""
-    return configured or shutil.which("claude") or "claude"
+_JOB = re.compile(r"backgrounded\W+([0-9a-f]{8})\b")
 
 
-def launch_args(agent: Agent, settings: str) -> list:
-    """The options every run for an agent shares, a turn or a session a person opens. The manifest's own
-    arguments come first: one of them may take any number of values, and must not reach the prompt."""
-    args = list(agent.claude_args) + ["--settings", settings, "--permission-mode", agent.permission_mode]
-    if agent.model:
-        args += ["--model", agent.model]
-    for directory in agent.existing_plugin_dirs():
-        args += ["--plugin-dir", str(directory)]
-    args += ["--plugin-dir", str(PLUGIN_DIR)]
-    return args
+class ClaudeError(Exception):
+    pass
 
 
-def turn_command(claude: str, agent: Agent, settings: str, session_id: Optional[str], prompt: str) -> list:
-    """One non-interactive turn, resumed when the conversation has a session. The prompt goes last."""
-    cmd = [claude, "-p", "--output-format", "json", *launch_args(agent, settings)]
-    if session_id:
-        cmd += ["--resume", session_id]
-    cmd.append(prompt)
-    return cmd
-
-
-@dataclass
-class Outcome:
-    ok: bool
-    detail: str
-    session_id: Optional[str] = None
-
-
-_SUBTYPE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
-
-
-def outcome(rc: Optional[int], stdout: bytes) -> Outcome:
-    """Whether a finished run was a finished turn. The detail never quotes the run's output, which is
-    the reply or an echo of the prompt."""
+def _env_in(path: Path) -> dict:
     try:
-        result = json.loads(stdout)
-        if not isinstance(result, dict):
-            raise ValueError
-    except ValueError:
-        return Outcome(False, f"exit {rc}, and the output was not a result ({len(stdout)} bytes)")
-    session_id = result.get("session_id") if isinstance(result.get("session_id"), str) else None
-    if rc != 0:
-        return Outcome(False, f"exit {rc}", session_id)
-    if result.get("is_error"):
-        subtype = result.get("subtype")
-        kind = subtype if isinstance(subtype, str) and _SUBTYPE.match(subtype) else "error"
-        return Outcome(False, f"the run reported an error ({kind})", session_id)
-    return Outcome(True, "", session_id)
+        env = json.loads(path.read_text()).get("env", {})
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return env if isinstance(env, dict) else {}
+
+
+class Claude:
+    """The claude program, run as one agent. Every run goes through here, so each has that agent's
+    environment and no other's."""
+
+    def __init__(self, agent: Agent, home: Home, config: Config):
+        self.agent, self.home = agent, home
+        self.program = config.claude or shutil.which("claude") or "claude"
+        self.env = agent.environment(home)
+
+    def _run(self, *args: str, timeout: float = 60) -> subprocess.CompletedProcess:
+        try:
+            return subprocess.run([self.program, *args], cwd=self.agent.workdir, env=self.env, text=True,
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise ClaudeError(f"claude {args[0]} did not finish in {timeout:g}s") from None
+        except OSError as exc:
+            if not self.agent.workdir.is_dir():
+                raise ClaudeError(f"the working directory {self.agent.workdir} does not exist") from exc
+            raise ClaudeError(f"could not run {self.program}: {exc.strerror or exc}") from exc
+
+    def _list(self, *args: str) -> list:
+        done = self._run(*args)
+        what = " ".join(("claude", *args[:2]))
+        if done.returncode != 0:
+            raise ClaudeError(f"{what} exited {done.returncode}")
+        try:
+            found = json.loads(done.stdout)
+        except ValueError:
+            raise ClaudeError(f"{what} printed something that isn't JSON") from None
+        if not isinstance(found, list) or not all(isinstance(entry, dict) for entry in found):
+            raise ClaudeError(f"{what} printed something unexpected")
+        return found
+
+    def installed_plugins(self) -> list:
+        return [p for p in self._list("plugin", "list", "--json") if isinstance(p.get("id"), str)]
+
+    def signed_in(self) -> bool:
+        return self._run("auth", "status").returncode == 0
+
+    # Sessions ------------------------------------------------------------------------------------
+
+    def job_ids(self, session_id: str) -> list:
+        """The ids ``claude attach``, ``stop`` and ``rm`` know a background session by."""
+        return [r["id"] for r in self._list("agents", "--json", "--all")
+                if r.get("sessionId") == session_id and isinstance(r.get("id"), str)]
+
+    def start(self, options: list, session_id: Optional[str]) -> Optional[str]:
+        """Start a background session with no prompt, so that no turn runs: a new conversation, or the one
+        with this id. Options are not remembered from its last run, so they are always given. Returns the
+        job's id, when Claude Code says it."""
+        resume = ["--resume", session_id] if session_id else []
+        done = self._run("--bg", *resume, "--name", self.agent.name, *options, timeout=120)
+        if done.returncode != 0:
+            said = (done.stderr.strip() or done.stdout.strip()).splitlines()
+            raise ClaudeError(said[-1] if said else f"claude --bg exited {done.returncode}")
+        job = _JOB.search(done.stdout)
+        return job.group(1) if job else None
+
+    def clear(self, session_id: str) -> None:
+        """Take the session's job away, running or not. Its conversation stays. Claude Code starts a copy
+        beside a job it still lists when that job's conversation is resumed."""
+        for job in self.job_ids(session_id):
+            self.discard(job)
+
+    def discard(self, job: Optional[str]) -> None:
+        if job:
+            self._run("stop", job)
+            self._run("rm", job)
+
+    def attach(self, job: str) -> None:
+        os.execvpe(self.program, [self.program, "attach", job], self.env)
+
+    def interactive(self, options: list) -> None:
+        os.execvpe(self.program, [self.program, *options], self.env)
+
+    # Options -------------------------------------------------------------------------------------
+
+    def options(self, *, main: bool) -> list:
+        """The options every session of the agent is started with. The manifest's own arguments come first:
+        one of them may take any number of values."""
+        agent = self.agent
+        args = [*agent.claude_args, "--settings", str(self._write_settings(main)),
+                "--permission-mode", agent.permission_mode]
+        if agent.model:
+            args += ["--model", agent.model]
+        for directory in (*agent.existing_plugin_dirs(), PLUGIN_DIR):
+            args += ["--plugin-dir", str(directory)]
+        return args
+
+    def _write_settings(self, main: bool) -> Path:
+        settings = self.settings(main=main)
+        self._check_scrub(settings["env"])
+        path = self.agent.manifest.parent / ("main.settings.json" if main else "beside.settings.json")
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".settings-")
+        with os.fdopen(fd, "w") as f:
+            json.dump(settings, f, indent=2)
+        os.replace(tmp, path)
+        return path
+
+    def settings(self, *, main: bool) -> dict:
+        """What every session of the agent is configured with, and the one place that says which is its main
+        one. The environment is repeated here because a background session does not inherit the caller's."""
+        declared = {p.id for p in self.agent.plugins if p.id}
+        return {
+            "enabledPlugins": {p["id"]: p["id"] in declared for p in self.installed_plugins()},
+            "env": {**self.agent.identity(self.home), **telemetry.identity(self.env, self.agent.name),
+                    "HEARTH_MAIN": "1" if main else ""},
+            "cleanupPeriodDays": KEEP_TRANSCRIPTS_DAYS,
+            "worktree": {"bgIsolation": "none"},
+            # Nobody may be watching the main session, and a question nobody answers holds its turn forever.
+            "permissions": {"denyInsteadOfPrompting": main},
+        }
+
+    def _check_scrub(self, env: dict) -> None:
+        """With this on, Claude Code hides CLAUDE_CONFIG_DIR from hooks and plugins, and they would act as
+        the owner rather than as this agent. Settings decide over the environment, in this order."""
+        project = self.agent.workdir / ".claude"
+        sources = [*((str(p), _env_in(p)) for p in MANAGED_SETTINGS), ("the agent's manifest", env),
+                   *((str(p), _env_in(p)) for p in (project / "settings.local.json", project / "settings.json",
+                                                    self.agent.config_dir / "settings.json")),
+                   ("the environment", self.env)]
+        where, value = next(((name, str(e[SCRUB])) for name, e in sources if SCRUB in e), (None, ""))
+        if value.strip().lower() in ("1", "true", "yes", "on"):
+            raise ClaudeError(f"{SCRUB} is on (in {where}). It hides CLAUDE_CONFIG_DIR from this agent's plugins, "
+                              f"which would then act as you rather than as {self.agent.name}. Turn it off to run "
+                              "the agent.")

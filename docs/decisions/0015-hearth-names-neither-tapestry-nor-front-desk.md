@@ -1,5 +1,7 @@
 # Hearth names neither Tapestry nor Front Desk: sources reach it by push or by being polled
 
+The second and third bullets of the Decision Outcome, that a source pushes to the gateway or is polled through a check, superseded by ADR-0027.
+
 Supersedes [ADR-0009](0009-tapestry-and-front-desk-are-pinned-imports-front-desk-carries-agent-traffic-now.md) and [ADR-0011](0011-a-plugin-pin-has-two-sources-of-truth-and-the-installed-one-wins-at-run-time.md), each in whole, and the two clauses of [ADR-0005](0005-the-map-names-no-product.md) named under its title. The rest of ADR-0005 stands: the map names no product.
 
 ## Context and Problem Statement

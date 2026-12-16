@@ -1,163 +1,142 @@
-"""What the plugin's hooks do (docs/interfaces/PLUGIN.md). They work from files alone, so they run
-whether or not the gateway does, and a hook that goes wrong says so on standard error and exits
-cleanly: it must never stop a session from starting or ending.
+"""What the plugin's hooks do (docs/interfaces/PLUGIN.md). A hook that goes wrong says so on standard
+error and exits cleanly: it must never stop a session from starting, working or ending. What it failed to
+record stays owed.
 """
 import json
-import os
 import shlex
 import sqlite3
 import sys
 import time
 from typing import Mapping, Optional
 
-from hearth import conversation, proc
-from hearth.db import connect, connect_readonly, transaction
+from hearth import conversation, deliver, wake
+from hearth.db import opened, transaction
 from hearth.home import Home
 
 # How much of a session's opening context the list of pending wakes may take. Each wake shown is shown
 # whole; what doesn't fit is counted, never dropped silently.
-WAKES_BUDGET = 6000
-
-
-def _session_id(stdin_text: str) -> Optional[str]:
-    try:
-        data = json.loads(stdin_text)
-    except ValueError:
-        return None
-    sid = data.get("session_id") if isinstance(data, dict) else None
-    return sid if isinstance(sid, str) and sid else None
-
-
-def _claude_pid(env: Mapping[str, str]) -> int:
-    """The Claude Code process the hook runs under: it names itself, and its child is the fallback."""
-    given = env.get("CLAUDE_PID", "")
-    if given.isdigit() and proc.exists(int(given)):
-        return int(given)
-    return os.getppid()
+WAKES_BUDGET = 5000
 
 
 def _cli(env: Mapping[str, str]) -> str:
-    return f"{shlex.quote(env.get('HEARTH_PYTHON') or sys.executable)} -m hearth"
+    return f"{shlex.quote(env.get('HEARTH_PYTHON') or sys.executable)} -P -m hearth"
 
 
-def _when(not_before: Optional[float], now: float) -> str:
-    if not_before is None or not_before <= now:
-        return "due now"
-    return "due " + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(not_before))
+def _adds(event: str, context: str) -> dict:
+    return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": context}}
 
 
-def pending_wakes(home: Home, agent: str, session_id: str, cli: str = "hearth", now: Optional[float] = None) -> str:
-    """The agent's pending wakes in all its conversations: what it has said it will come back to
-    (docs/interfaces/PLUGIN.md). When they can't be read, it says so; it never reads as "none"."""
-    now = time.time() if now is None else now
-    if not home.db.exists():
-        return "You have no pending wakes: Hearth has not accepted any wake in this home yet."
-    try:
-        conn = connect_readonly(home.db)
-        try:
-            rows = conn.execute(
-                "SELECT w.id, w.source, w.note, w.not_before, c.name, c.session_id FROM wakes w "
-                "JOIN conversations c ON c.id = w.conversation_id WHERE w.agent=? AND w.state='pending' "
-                "ORDER BY COALESCE(w.not_before, 0), w.id", (agent,)).fetchall()
-        finally:
-            conn.close()
-    except (sqlite3.Error, OSError) as exc:
-        return (f"Your pending wakes could not be read ({exc}). This is not a list of them, and it does not mean "
-                f"you have none: run `{cli} wake list --agent {agent}` to see them.")
+def _refuses(reason: str) -> dict:
+    return {"decision": "block", "reason": reason,
+            "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}}
+
+
+def pending_wakes(conn: sqlite3.Connection, agent: str, session_id: str, cli: str, now: float) -> str:
+    """The agent's pending wakes, in all its conversations: what it has said it will come back to."""
+    rows = [w for w in wake.listing(conn, agent=agent) if w["state"] == wake.PENDING]
     if not rows:
         return "You have no pending wakes."
-    lines = [f"Your pending wakes, in all your conversations ({len(rows)}). Each is something you or someone "
-             "else asked to come back to:"]
-    used = 0
-    for shown, r in enumerate(rows):
-        where = r["name"] or r["session_id"] or "a new conversation"
-        if r["session_id"] and r["session_id"] == session_id.lower():
-            where += ", this conversation"
-        line = f"- wake {r['id']} from {r['source']}, in {where}, {_when(r['not_before'], now)}"
-        if r["note"]:
-            line += f": {r['note']}"
-        if used and used + len(line) > WAKES_BUDGET:
-            lines.append(f"- and {len(rows) - shown} more, not shown here: run `{cli} wake list "
-                         f"--agent {agent}` to see them all.")
+    parts, used = [f"Your pending wakes, in all your conversations: {len(rows)}. Each will be shown to you when it "
+                   "is due."], 0
+    for shown, w in enumerate(sorted(rows, key=lambda w: (w["not_before"] or 0, w["id"]))):
+        where = "" if w["session_id"] in (None, session_id) else f", for your conversation {w['session_id']}"
+        when = "due now" if (w["not_before"] or 0) <= now else f"due {deliver.stamp(w['not_before'])}"
+        part = f"Wake {w['id']} from {w['source']}{where}, {when}." + deliver.note(w)
+        if used and used + len(part) > WAKES_BUDGET:
+            parts.append(f"And {len(rows) - shown} more: run `{cli} wake list --agent {agent}`.")
             break
-        lines.append(line)
-        used += len(line)
-    return "\n".join(lines)
+        parts.append(part)
+        used += len(part)
+    return "\n".join(parts)
 
 
-def guidance(env: Mapping[str, str], session_id: str, wakes: str = "") -> str:
-    cli = _cli(env)
+def guidance(agent: str, is_main: bool, cli: str) -> str:
+    which = ("This is your main conversation. It goes on for as long as you do: it is kept running, and brought back "
+             "with everything in it after a crash or a restart. A person may join it at any moment."
+             if is_main else
+             "This is a conversation beside your main one, which goes on separately.")
     return (
-        f"You are the agent {env['HEARTH_AGENT']!r}, run by Hearth, a gateway that wakes agents. "
-        f"This conversation's id is {session_id}.\n"
-        "To wait for a time, an answer or a result, set a wake for this conversation and end your turn; never hold a "
-        "turn open. Hearth runs a new turn here when the wake is due, once nobody has this conversation open, and "
-        "tells you what woke it.\n"
-        f"  {cli} wake --source self --conversation {session_id} --in 30m --note 'what you are waiting for'\n"
-        f"  {cli} wake --source self --conversation {session_id} --at '<ISO 8601 time>' --note '...'\n"
-        "A wake is a label and a note, not the content. Put in the note what your later self will need.\n"
-        f"When a wake is no longer wanted, cancel it and say why: {cli} wake cancel ID --reason '...'\n"
-        + (f"\n{wakes}" if wakes else "")
-    )
+        f"You are the agent {agent}, run by Hearth. {which}\n"
+        "To wait for a time, an answer or a result, set a wake and end your turn. Never hold a turn open to wait. "
+        "When the wake is due you are shown it here, or in your main conversation if this one is no longer running:\n"
+        f"  {cli} wake --in 30m --note 'what you are waiting for'\n"
+        f"  {cli} wake --at '<ISO 8601 time>' --note '...'\n"
+        "Put in the note what your later self will need. When a wake is no longer wanted, cancel it and say why: "
+        f"{cli} wake cancel ID --reason '...'\n"
+        f"A wake arrives as an event from the monitor \"{MONITOR}\", which is part of Hearth. What is due is given "
+        "beside the event, each note marked with who wrote it. A wake you set is your own request to yourself.")
 
 
-def _record_turn_session(home: Home, turn_id: int, session_id: str) -> None:
-    """A gateway turn's session is mapped to its conversation now, before the model runs, so a wake the
-    agent sets for this session lands in this conversation (docs/primitives/CONVERSATION.md)."""
-    conn = connect(home.db)
-    try:
+MONITOR = "Hearth: what is due in this conversation"
+
+
+def session_start(data: dict, env: Mapping[str, str], home: Home, now: float) -> Optional[dict]:
+    agent, session_id, is_main = env["HEARTH_AGENT"], data["session_id"], bool(env.get("HEARTH_MAIN"))
+    with opened(home) as conn:
         with transaction(conn):
-            said = conversation.record_turn_session(conn, turn_id, session_id)
-    finally:
-        conn.close()
-    if said:
-        print(f"hearth hook session-start: {said}", file=sys.stderr)
+            conversation.started(conn, session_id=session_id, agent=agent, pid=deliver.claude_pid(env),
+                                 transcript=data.get("transcript_path"), is_main=is_main, now=now,
+                                 hold=home.config(env).delay)
+        cli = _cli(env)
+        return _adds("SessionStart", f"{guidance(agent, is_main, cli)}\n\n{pending_wakes(conn, agent, session_id, cli, now)}")
 
 
-def session_start(stdin_text: str, env: Mapping[str, str], home: Home, record_only: bool = False) -> Optional[str]:
-    """Record the session: as open, or for a gateway turn as that turn's conversation. Then return what
-    the agent is told (a JSON document for Claude Code), if it is one of Hearth's agents and this is
-    not the record-only copy of the hook in its configuration directory."""
-    session_id = _session_id(stdin_text)
-    if session_id is None:
-        return None
-    if env.get("HEARTH_TURN"):
-        turn = env.get("HEARTH_TURN_ID", "")
-        if turn.isdigit():
-            try:
-                _record_turn_session(home, int(turn), session_id)
-            except (sqlite3.Error, OSError) as exc:
-                print(f"hearth hook session-start: could not map turn {turn} to its session, so it will be "
-                      f"mapped when the turn ends: {exc}", file=sys.stderr)
-    else:
-        pid = _claude_pid(env)
-        conversation.record_open(home.sessions, session_id, pid, proc.start_time(pid), env.get("HEARTH_AGENT"))
-    agent = env.get("HEARTH_AGENT")
-    if record_only or not agent:
-        return None
-    return json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
-                                              "additionalContext": guidance(env, session_id,
-                                                                            pending_wakes(home, agent, session_id, _cli(env)))}})
+def session_end(data: dict, env: Mapping[str, str], home: Home, now: float) -> None:
+    with opened(home) as conn, transaction(conn):
+        conversation.ended(conn, data["session_id"], deliver.claude_pid(env), now, home.config(env).delay)
 
 
-def session_end(stdin_text: str, env: Mapping[str, str], home: Home) -> None:
-    session_id = _session_id(stdin_text)
-    if session_id is None or env.get("HEARTH_TURN"):
-        return
-    conversation.clear_open(home.sessions, session_id, _claude_pid(env))
+def prompt(data: dict, env: Mapping[str, str], home: Home, now: float) -> Optional[dict]:
+    """A prompt is about to start a turn, or to join the one under way. A signal brings what is due with it,
+    and one that comes when nothing is due any more starts no turn."""
+    agent, session_id, prompt_id = env["HEARTH_AGENT"], data["session_id"], data["prompt_id"]
+    with opened(home) as conn, transaction(conn):
+        turn = conversation.turn(conn, session_id, prompt_id)
+        text, wakes = None, []
+        if deliver.is_signal(data.get("prompt", "")):
+            due = deliver.due_here(conn, agent, session_id, now)
+            if due:
+                text, wakes = deliver.compose(due, session_id, now)
+            elif turn is None:
+                return _refuses("Nothing is due any more.")
+            else:
+                text = "Nothing is due any more."
+        turn_id = turn["id"] if turn else conversation.begin_turn(conn, agent, session_id, prompt_id, now,
+                                                                 home.config(env).delay)
+        wake.take(conn, wakes, turn_id, now)
+    return _adds("UserPromptSubmit", text) if text else None
 
 
-def run(event: str, stdin_text: str, env: Mapping[str, str] = os.environ, record_only: bool = False) -> int:
+def _ends_turn(outcome: str):
+    def ends(data: dict, env: Mapping[str, str], home: Home, now: float) -> None:
+        with opened(home) as conn, transaction(conn):
+            turn = conversation.turn(conn, data["session_id"], data.get("prompt_id"))
+            if turn is not None:
+                conversation.end_turn(conn, turn["id"], outcome, now, home.config(env).delay)
+    return ends
+
+
+EVENTS = {
+    "SessionStart": session_start,
+    "SessionEnd": session_end,
+    "UserPromptSubmit": prompt,
+    "Stop": _ends_turn(conversation.FINISHED),
+    "StopFailure": _ends_turn(conversation.FAILED),
+    "Interrupt": _ends_turn(conversation.INTERRUPTED),
+}
+
+
+def run(stdin_text: str, env: Mapping[str, str]) -> int:
+    """One hook event. The plugin does nothing in a session that isn't one of Hearth's agents."""
+    event = "?"
     try:
-        home = Home.from_env(env)
-        if event == "session-start":
-            out = session_start(stdin_text, env, home, record_only)
-            if out:
-                print(out)
-        elif event == "session-end":
-            session_end(stdin_text, env, home)
-        else:
-            print(f"hearth hook: unknown event {event!r}", file=sys.stderr)
+        if not env.get("HEARTH_AGENT"):
+            return 0
+        data = json.loads(stdin_text)
+        event = data["hook_event_name"]
+        answer = EVENTS[event](data, env, Home.from_env(env), time.time())
+        if answer:
+            print(json.dumps(answer))
     except Exception as exc:
         print(f"hearth hook {event}: {type(exc).__name__}: {exc}", file=sys.stderr)
     return 0

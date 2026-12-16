@@ -1,21 +1,21 @@
 # Claude Code
 
-What Hearth asks of Claude Code, the one program it wraps and the only product the map names. This file holds what Hearth requires of each run and what it assumes in return.
+What Hearth asks of Claude Code, the one program it wraps and the only product the map names. This file holds what Hearth requires of it and what it assumes in return.
 
 ## What passes
 
 | Direction | What crosses |
 |---|---|
-| Out | One non-interactive run per turn, resumed by session id when the conversation has one, with the agent's configuration directory, working directory, environment, model, permission mode and plugin directories, and Hearth's own plugin |
-| Out | The turn's identity for Claude Code's own [telemetry](TELEMETRY.md): the agent, the conversation and the turn as resource attributes, and the turn's trace context |
-| Out | Nothing on standard input |
-| In | A result that reports the session id and whether the run failed |
-| In | The plugin hooks Hearth's [plugin](PLUGIN.md) relies on, fired for resumed runs as for fresh ones |
+| Out | A background session for each main [conversation](../primitives/CONVERSATION.md), new or resumed by its id, with no prompt |
+| Out | With every session: the [agent's](../primitives/AGENT.md) configuration directory, environment, model, permission mode and plugins, and Hearth's own [plugin](PLUGIN.md) |
+| Out | Requests to list the background sessions, join one, or stop one |
+| Out | A question: is this agent signed in? |
+| In | The plugin's hooks and monitor, run in every session, interactive or in the background |
 
 ## Invariants
 
-- **A turn's reply text is never written to a log or kept.**
-- **A turn runs in its own process group, and a timeout kills the whole group.**
-- A run that can't start, exits non-zero, reports an error, or prints something that is not a result is a failed turn, never a finished one.
+- **Hearth never changes Claude Code's own state: not its sign-in, not which folders it trusts, not its transcripts.** It configures sessions only by what it starts them with.
+- **What Claude Code says it started counts as started only once the session itself has reported in.**
+- A session is given its options every time it is started. None is assumed to be remembered.
+- A transcript is kept for as long as the agent may need it, however long it is idle.
 - The location of the Claude Code program is configuration, so that something else can stand in for it.
-- Hearth passes the agent's declared plugins and its own, and disables any other plugin installed in the agent's configuration directory.

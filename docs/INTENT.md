@@ -1,11 +1,11 @@
 # Hearth
 
-A gateway for Claude Code agents: it knows which agents exist and turns every wake into a turn in the right conversation.
+Keeps Claude Code agents running, each in one continuous conversation that a person can join at any moment.
 
-Whenever something wants an agent's attention, Hearth keeps one question open: **has this wake reached a turn, exactly once, in the conversation it was for?**
+Hearth keeps one question open for each agent: **is it there, in the same conversation as before, and has it been shown everything it was owed?**
 
-An agent that runs only when a person types is half an agent. The alarm it set for tomorrow never fires, because the session that set it is closed. A message lands while a turn is running and is lost, or two turns write to one transcript. A restart swallows whatever was waiting. A poll finds the same thing every minute and wakes the agent every minute. The agent that waited by holding a turn open is still holding it.
+An agent that exists only while a person types is half an agent. The alarm it set for tomorrow never fires, because the session that set it is closed. A crash or a reboot ends it, and nobody notices. Something falls due while it is down and is dropped without a word. Or it comes back as someone new, with an empty conversation in the place of the one it had.
 
-Hearth is built on the idea that a wake is a promise, not a signal. It is written down before anyone is told it was accepted, it runs in one conversation, and it counts as done only when a turn has finished with it. Agents are registered with a manifest and run as Claude Code with exactly the plugins they declare. Wakes arrive by push or by being polled, from sources Hearth knows nothing about: it carries a label and a note, and the source's own tools show the rest. The agent can wait for real. It ends its turn with a wake set, and comes back in the same conversation when the time or the thing arrives, whether or not anyone has it open.
+Claude Code can run a session in the background, let a person join and leave it, and start a turn in it when something happens. Hearth adds what that leaves out: the session is brought back when it stops, as the same conversation, and what the agent was to be told is written down, so that being down makes it late and not lost. Agents are registered with a manifest and run with exactly the plugins they declare. Whatever else an agent needs, such as a memory or a way to talk to people, comes from those plugins, and Hearth doesn't know which they are.
 
-If an accepted wake is ever lost, runs twice, or lands in a conversation it was not for, or if an agent can't be reached because of which conversation it was in, Hearth has failed at the one thing it exists to do.
+If an agent's main conversation is quietly replaced by an empty one, if it stays down and nothing says so, or if an accepted wake is lost, Hearth has failed at what it exists to do.

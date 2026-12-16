@@ -1,5 +1,7 @@
 # An agent's turns are permissive unless its manifest says otherwise
 
+Superseded by ADR-0028.
+
 ## Context and Problem Statement
 
 A turn Hearth runs has nobody to answer a permission prompt. [Deliver](../capabilities/DELIVER.md) already says a turn started for a wake never waits for a person. Without a permission mode, Claude Code blocks such a turn's tool calls instead: the first real turn traced through Hearth's telemetry showed `claude_code.tool.blocked_on_user` spans for each one. What permission mode do turns run with?

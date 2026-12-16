@@ -1,5 +1,7 @@
 # Telemetry is OpenTelemetry, configured only by OTEL_* variables, with the SDK optional
 
+The wake's span, the check's measurements and the turn's own context passed to Claude Code superseded by ADR-0027.
+
 ## Context and Problem Statement
 
 Will wants OpenTelemetry to be first-class, exporting meaningful signals (2026-11-26). An earlier requirement asked for configuration through the standard `OTEL_*` environment variables (2026-10-18, hearth issue #120). Claude Code already exports what happens inside a turn: tokens, cost, tool calls and, in its beta, spans. What only Hearth can see is everything around a turn:

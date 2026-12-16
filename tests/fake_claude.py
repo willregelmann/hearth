@@ -1,31 +1,44 @@
 """A stand-in for the claude program, at the boundary Hearth meets it.
 
-It does what Claude Code does that Hearth depends on: takes the options Hearth passes, keeps sessions
-by id, runs the SessionStart and SessionEnd hooks of the plugin directories it is given (the behaviour
-observed with the real program), prints a JSON result, and answers the ``plugin`` subcommands.
+It does what Claude Code does that Hearth depends on, as observed with the real program: background
+sessions that outlive the command that started them and inherit nothing from it, the hooks and monitors of
+the plugin directories a session is given, prompts that start a turn or join the one under way, and the
+``agents``, ``attach``, ``stop``, ``rm``, ``auth`` and ``plugin`` subcommands.
 
 What it does is steered from the directory named by FAKE_CLAUDE_DIR:
-  mode           JSON: {"fail": "exit"|"garbage", "sleep": seconds, "child": true}
-  hold           while this file exists, a run waits
-  log.jsonl      one line for each run starting and ending
-  sessions/      one file per session it knows
+  hold           while this file exists, a turn goes on
+  fail           while this file exists, turns end in an API error
+  signed-out     while this file exists, nobody is signed in
+  untrusted      while this file exists, background sessions are refused
+  stillborn      while this file exists, a background session dies before it starts
+  typed/<id>     a prompt a person types in that session; /clear clears it
+  transcripts/   one file for each conversation that has had a turn
+  jobs/          the background sessions it lists
+  log.jsonl      what happened, one event a line
 """
 import json
 import os
+import queue
+import signal
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
 
 CTRL = Path(os.environ["FAKE_CLAUDE_DIR"])
-VALUE_OPTIONS = {"--output-format", "--model", "--resume", "--settings", "--plugin-dir", "--permission-mode"}
-REPLY = "SECRET-REPLY-TEXT"
+VALUE_OPTIONS = {"--model", "--resume", "--settings", "--plugin-dir", "--permission-mode", "--name"}
+INHERITED = ("PATH", "HOME", "FAKE_CLAUDE_DIR", "CLAUDE_CONFIG_DIR")
 
 
-def log(entry: dict) -> None:
+def log(event: str, **entry) -> None:
     with open(CTRL / "log.jsonl", "a") as f:
-        f.write(json.dumps(entry) + "\n")
+        f.write(json.dumps({"event": event, "t": time.time(), **entry}) + "\n")
+
+
+def there(name: str) -> bool:
+    return (CTRL / name).exists()
 
 
 def plugin_command(args: list) -> int:
@@ -66,42 +79,178 @@ def plugin_command(args: list) -> int:
     return 2
 
 
-def _hook_sources(plugin_dirs: list) -> list:
-    """Where hooks come from, as Claude Code reads them: the settings file in the configuration
-    directory, then each plugin directory's hooks file."""
-    sources = []
-    config = os.environ.get("CLAUDE_CONFIG_DIR")
-    if config and (Path(config) / "settings.json").exists():
-        sources.append((None, json.loads((Path(config) / "settings.json").read_text()).get("hooks", {})))
-    for directory in plugin_dirs:
-        hooks_file = Path(directory) / "hooks" / "hooks.json"
-        if hooks_file.exists():
-            sources.append((directory, json.loads(hooks_file.read_text())["hooks"]))
-    return sources
+class Session:
+    """One running session: its hooks, its monitors and its turns."""
+
+    def __init__(self, options: dict, job: str = None):
+        self.job, self.options = job, options
+        self.id = options.get("--resume") or str(uuid.uuid4())
+        if job:
+            self.id = job_of(job)["sessionId"]
+        self.settings = json.loads(Path(options["--settings"]).read_text()) if "--settings" in options else {}
+        self.env = {**os.environ, **self.settings.get("env", {}), "CLAUDE_PID": str(os.getpid())}
+        self.events: queue.Queue = queue.Queue()
+        self.stopping = False
+
+    def hooks(self, event: str, **data) -> list:
+        answers = []
+        for directory in self.options["--plugin-dir"]:
+            path = Path(directory) / "hooks" / "hooks.json"
+            hooks = json.loads(path.read_text())["hooks"] if path.exists() else {}
+            for hook in (h for group in hooks.get(event, []) for h in group["hooks"]):
+                payload = {"session_id": self.id, "transcript_path": str(self.transcript), "hook_event_name": event, **data}
+                done = subprocess.run(hook["command"], shell=True, input=json.dumps(payload), capture_output=True,
+                                      text=True, env={**self.env, "CLAUDE_CODE_SESSION_ID": self.id})
+                if done.stderr:
+                    log("hook-error", hook=event, stderr=done.stderr)
+                if done.stdout.strip():
+                    answers.append(json.loads(done.stdout))
+        return answers
+
+    @property
+    def transcript(self) -> Path:
+        return CTRL / "transcripts" / f"{self.id}.jsonl"
+
+    def start(self, source: str) -> None:
+        answers = self.hooks("SessionStart", source=source)
+        log("start", session=self.id, source=source, pid=os.getpid(), cwd=os.getcwd(), options=self.options,
+            settings=self.settings, agent=self.env.get("HEARTH_AGENT"), config_dir=self.env.get("CLAUDE_CONFIG_DIR"),
+            uid=os.getuid(), foo=self.env.get("FOO"), contexts=contexts(answers))
+
+    def monitors(self) -> None:
+        for directory in self.options["--plugin-dir"]:
+            path = Path(directory) / "monitors" / "monitors.json"
+            for monitor in json.loads(path.read_text()) if path.exists() else []:
+                proc = subprocess.Popen(monitor["command"], shell=True, stdout=subprocess.PIPE, text=True,
+                                        env={**self.env, "CLAUDE_CODE_SESSION_ID": self.id})
+                threading.Thread(target=self._follow, args=(proc, monitor["description"]), daemon=True).start()
+
+    def _follow(self, proc, description: str) -> None:
+        for line in proc.stdout:
+            self.events.put(f"<task-notification>\n<summary>Monitor event: \"{description}\"</summary>\n"
+                            f"<event>{line.rstrip()}</event>\n</task-notification>")
+
+    def waiting(self):
+        typed = CTRL / "typed" / self.id
+        if typed.exists():
+            text = typed.read_text()
+            typed.unlink()
+            return text
+        try:
+            return self.events.get_nowait()
+        except queue.Empty:
+            return None
+
+    def submit(self, prompt: str, prompt_id: str, joined: bool) -> bool:
+        answers = self.hooks("UserPromptSubmit", prompt=prompt, prompt_id=prompt_id)
+        refusal = next((a for a in answers if a.get("decision") == "block"), None)
+        log("refused" if refusal else "prompt", session=self.id, prompt=prompt, prompt_id=prompt_id, joined=joined,
+            contexts=contexts(answers))
+        return refusal is None
+
+    def turn(self, prompt: str) -> None:
+        prompt_id = str(uuid.uuid4())
+        if not self.submit(prompt, prompt_id, False):
+            return
+        self.transcript.parent.mkdir(exist_ok=True)
+        with open(self.transcript, "a") as f:
+            f.write(json.dumps({"prompt": prompt}) + "\n")
+        while there("hold") and not self.stopping:
+            more = self.waiting()
+            if more:
+                self.submit(more, prompt_id, True)
+            time.sleep(0.02)
+        if self.stopping:
+            return
+        failed = there("fail")
+        self.hooks("StopFailure" if failed else "Stop", prompt_id=prompt_id, last_assistant_message="SECRET-REPLY-TEXT",
+                   **({"error": "server_error"} if failed else {}))
+        log("turn-end", session=self.id, prompt_id=prompt_id, failed=failed)
+
+    def clear(self) -> None:
+        self.hooks("SessionEnd", reason="clear")
+        time.sleep(0.6)      # the other plugins' hooks, between one session and the next
+        self.id = str(uuid.uuid4())
+        if self.job:
+            write_job(self.job, sessionId=self.id)
+        self.start("clear")
+
+    def run(self, source: str) -> None:
+        signal.signal(signal.SIGTERM, lambda *_: setattr(self, "stopping", True))
+        self.start(source)
+        self.monitors()
+        while not self.stopping:
+            prompt = self.waiting()
+            if prompt == "/clear":
+                self.clear()
+            elif prompt:
+                self.turn(prompt)
+            time.sleep(0.02)
+        self.hooks("SessionEnd", reason="other")
+        log("end", session=self.id)
 
 
-def run_hooks(event: str, plugin_dirs: list, session: str, source: str) -> list:
-    contexts = []
-    for directory, hooks in _hook_sources(plugin_dirs):
-        for group in hooks.get(event, []):
-            for hook in group["hooks"]:
-                env = dict(os.environ, CLAUDE_PID=str(os.getpid()))
-                if directory is not None:
-                    env["CLAUDE_PLUGIN_ROOT"] = str(directory)
-                payload = {"session_id": session, "cwd": os.getcwd(), "hook_event_name": event, "source": source}
-                done = subprocess.run(hook["command"], shell=True, input=json.dumps(payload), env=env,
-                                      capture_output=True, text=True)
-                try:
-                    out = json.loads(done.stdout)
-                    contexts.append(out["hookSpecificOutput"]["additionalContext"])
-                except (ValueError, KeyError):
-                    pass
-    return contexts
+def contexts(answers: list) -> list:
+    return [a["hookSpecificOutput"]["additionalContext"] for a in answers
+            if "additionalContext" in a.get("hookSpecificOutput", {})]
 
 
-def result(session: str, *, error: bool = False, subtype: str = "success") -> str:
-    return json.dumps({"type": "result", "subtype": subtype, "is_error": error, "result": REPLY,
-                       "session_id": session, "num_turns": 1})
+def job_of(job: str) -> dict:
+    return json.loads((CTRL / "jobs" / job).read_text())
+
+
+def write_job(job: str, **values) -> None:
+    path = CTRL / "jobs" / job
+    path.parent.mkdir(exist_ok=True)
+    tmp = path.with_name(f".{job}.{os.getpid()}")
+    tmp.write_text(json.dumps({**(job_of(job) if path.exists() else {"id": job}), **values}))
+    tmp.replace(path)
+
+
+def alive(pid) -> bool:
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def background(options: dict) -> int:
+    if there("untrusted"):
+        print(f"Workspace not trusted. Run `claude` in {os.getcwd()} once and accept the trust prompt, then retry.",
+              file=sys.stderr)
+        return 1
+    resume = options.get("--resume")
+    listed = [p.name for p in (CTRL / "jobs").glob("[!.]*")] if there("jobs") else []
+    session = str(uuid.uuid4()) if not resume or any(job_of(j)["sessionId"] == resume for j in listed) else resume
+    job = session[:8]
+    write_job(job, sessionId=session, name=options.get("--name"), pid=None, state="failed")
+    if not there("stillborn") and (not resume or (CTRL / "transcripts" / f"{resume}.jsonl").exists()):
+        # Twice removed, as the real one is: a session is no child of the command that started it.
+        if os.fork() == 0:
+            os.setsid()
+            log("starting", job=job, options=options, cwd=os.getcwd())
+            subprocess.Popen([sys.executable, __file__, "__session", job, json.dumps(options)],
+                             env={k: v for k, v in os.environ.items() if k in INHERITED}, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            os._exit(0)
+        os.wait()
+    print(f"backgrounded · {job} · {options.get('--name')} (idle — send a prompt to start)")
+    return 0
+
+
+def parse(argv: list) -> dict:
+    options: dict = {"--plugin-dir": []}
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--plugin-dir":
+            options[argv[i]].append(argv[i + 1])
+        elif argv[i] in VALUE_OPTIONS:
+            options[argv[i]] = argv[i + 1]
+        i += 2 if argv[i] in VALUE_OPTIONS else 1
+    return options
 
 
 def main(argv: list) -> int:
@@ -109,56 +258,31 @@ def main(argv: list) -> int:
         argv = argv[2:]
     if argv[:1] == ["plugin"]:
         return plugin_command(argv[1:])
-    options: dict = {"--plugin-dir": []}
-    i = 0
-    while i < len(argv) - 1:
-        a = argv[i]
-        if a in VALUE_OPTIONS:
-            if a == "--plugin-dir":
-                options[a].append(argv[i + 1])
-            else:
-                options[a] = argv[i + 1]
-            i += 2
-        else:
-            i += 1
-    prompt = argv[-1]
-    mode = json.loads((CTRL / "mode").read_text()) if (CTRL / "mode").exists() else {}
-    resume = options.get("--resume")
-    sessions = CTRL / "sessions"
-    sessions.mkdir(exist_ok=True)
-    if resume and not (sessions / resume).exists():
-        print(json.dumps({"type": "result", "subtype": "error", "is_error": True, "result": REPLY,
-                          "session_id": resume}))
-        return 1
-    session = resume or str(uuid.uuid4())
-    (sessions / session).touch()
-    contexts = run_hooks("SessionStart", options["--plugin-dir"], session, "resume" if resume else "startup")
-    log({"event": "start", "pid": os.getpid(), "t": time.time(), "resume": resume, "session": session,
-         "cwd": os.getcwd(), "model": options.get("--model"), "settings": options.get("--settings"),
-         "config_dir": os.environ.get("CLAUDE_CONFIG_DIR"), "plugin_dirs": options["--plugin-dir"],
-         "prompt": prompt, "agent": os.environ.get("HEARTH_AGENT"), "uid": os.getuid(), "turn": os.environ.get("HEARTH_TURN"),
-         "foo": os.environ.get("FOO"), "contexts": contexts, "argv": argv,
-         "traceparent": os.environ.get("TRACEPARENT"), "otel_resource": os.environ.get("OTEL_RESOURCE_ATTRIBUTES"),
-         "otel_service": os.environ.get("OTEL_SERVICE_NAME")})
-    if mode.get("child"):
-        child = subprocess.Popen(["sleep", "60"])
-        (CTRL / "child.pid").write_text(str(child.pid))
-    waited = 0.0
-    while (CTRL / "hold").exists() and waited < 60:
-        time.sleep(0.02)
-        waited += 0.02
-    time.sleep(mode.get("sleep", 0))
-    with open(sessions / session, "a") as f:
-        f.write(prompt + "\n")
-    run_hooks("SessionEnd", options["--plugin-dir"], session, "other")
-    log({"event": "end", "pid": os.getpid(), "t": time.time(), "session": session})
-    if mode.get("fail") == "exit":
-        print(result(session, error=True, subtype="error_during_execution"))
-        return 1
-    if mode.get("fail") == "garbage":
-        print("this is not a result")
+    if argv[:2] == ["auth", "status"]:
+        return 1 if there("signed-out") else 0
+    if argv[:1] == ["agents"]:
+        jobs = [job_of(p.name) for p in (CTRL / "jobs").glob("[!.]*")] if there("jobs") else []
+        print(json.dumps([{**j, "pid": j["pid"] if alive(j["pid"]) else None} for j in jobs]))
         return 0
-    print(result(session))
+    if argv[:1] == ["attach"]:
+        log("attach", job=argv[1], config_dir=os.environ.get("CLAUDE_CONFIG_DIR"))
+        return 0
+    if argv[:1] == ["stop"]:
+        pid = job_of(argv[1])["pid"]
+        if alive(pid):
+            os.kill(pid, signal.SIGTERM)
+        return 0
+    if argv[:1] == ["rm"]:
+        (CTRL / "jobs" / argv[1]).unlink()
+        return 0
+    if argv[:1] == ["__session"]:
+        write_job(argv[1], pid=os.getpid(), state="working")
+        options = json.loads(argv[2])
+        Session(options, argv[1]).run("resume" if "--resume" in options else "startup")
+        return 0
+    if "--bg" in argv:
+        return background(parse(argv))
+    Session(parse(argv)).run("startup")
     return 0
 
 

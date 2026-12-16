@@ -1,206 +1,140 @@
-"""Conversation: a Claude Code session of one agent, and the rules about who may write to it
-(docs/primitives/CONVERSATION.md).
+"""Conversation: a Claude Code session of one agent, one of which is its main one
+(docs/primitives/CONVERSATION.md), and the turns that run in it.
 
-Also here: the records of which sessions a person has open. They are written by the plugin's hooks and
-read by the gateway before it resumes anything.
+Every function that changes something is called inside a ``db.transaction``.
 """
-import json
-import os
-import re
 import sqlite3
-import tempfile
-from dataclasses import dataclass
-from pathlib import Path
 from typing import Optional
 
-from hearth import proc
+from hearth import proc, wake
 
-SESSION_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
-MAX_NAME = 128
-
-
-class ConversationError(Exception):
-    pass
+FINISHED, FAILED, INTERRUPTED = "finished", "failed", "interrupted"
 
 
-@dataclass(frozen=True)
-class Conversation:
-    id: int
-    agent: str
-    name: Optional[str]
-    session_id: Optional[str]
-    failures: int
-    retry_at: Optional[float]
+# Which sessions are running ------------------------------------------------------------------------
 
-    @property
-    def label(self) -> str:
-        return self.name or self.session_id or f"#{self.id}"
+def has_process(row: Optional[sqlite3.Row]) -> bool:
+    """Whether the process the session ran in is alive, be it in this session or on its way to another:
+    clearing a conversation ends its session a moment before the next one starts."""
+    return row is not None and proc.is_same_process(row["pid"], row["pstart"])
 
 
-def _row(row: sqlite3.Row) -> Conversation:
-    return Conversation(row["id"], row["agent"], row["name"], row["session_id"], row["failures"], row["retry_at"])
+def is_running(row: Optional[sqlite3.Row]) -> bool:
+    return has_process(row) and row["ended_at"] is None
 
 
-def check_reference(ref) -> str:
-    if not isinstance(ref, str) or not ref.strip():
-        raise ConversationError("a conversation is named by a session id or a name, and none was given")
-    if len(ref) > MAX_NAME or any(ord(c) < 32 for c in ref) or ref != ref.strip():
-        raise ConversationError(f"a conversation name is at most {MAX_NAME} characters, with no control "
-                                "characters and no space at either end")
-    return ref
+def session(conn: sqlite3.Connection, session_id: Optional[str]) -> Optional[sqlite3.Row]:
+    return conn.execute("SELECT * FROM sessions WHERE session_id=?", (session_id,)).fetchone()
 
 
-def resolve(conn: sqlite3.Connection, agent: str, ref: str) -> Conversation:
-    """The conversation ``ref`` means for ``agent``, made if it is new. Call inside a transaction."""
-    ref = check_reference(ref)
-    row = conn.execute("SELECT * FROM conversations WHERE agent=? AND name=?", (agent, ref)).fetchone()
-    if row is None and SESSION_ID_RE.match(ref):
-        ref = ref.lower()
-        row = conn.execute("SELECT * FROM conversations WHERE agent=? AND session_id=?", (agent, ref)).fetchone()
-        if row is None:
-            cur = conn.execute("INSERT INTO conversations(agent, session_id) VALUES (?, ?)", (agent, ref))
-            row = conn.execute("SELECT * FROM conversations WHERE id=?", (cur.lastrowid,)).fetchone()
-    elif row is None:
-        cur = conn.execute("INSERT INTO conversations(agent, name) VALUES (?, ?)", (agent, ref))
-        row = conn.execute("SELECT * FROM conversations WHERE id=?", (cur.lastrowid,)).fetchone()
-    return _row(row)
+def running(conn: sqlite3.Connection, agent: str) -> list:
+    return [r for r in conn.execute("SELECT * FROM sessions WHERE agent=? AND ended_at IS NULL ORDER BY started_at",
+                                    (agent,)) if is_running(r)]
 
 
-def lookup(conn: sqlite3.Connection, agent: str, ref: str) -> Optional[str]:
-    """The session id ``ref`` stands for, without making anything. None for a name with no session yet."""
-    ref = check_reference(ref)
-    row = conn.execute("SELECT session_id FROM conversations WHERE agent=? AND name=?", (agent, ref)).fetchone()
-    if row is not None:
-        return row["session_id"]
-    return ref.lower() if SESSION_ID_RE.match(ref) else None
+def in_process(conn: sqlite3.Connection, pid: int) -> Optional[sqlite3.Row]:
+    """The session a Claude Code process is in now. It can move to another without restarting."""
+    return conn.execute("SELECT * FROM sessions WHERE pid=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1",
+                        (pid,)).fetchone()
 
 
-def get(conn: sqlite3.Connection, conversation_id: int) -> Conversation:
-    return _row(conn.execute("SELECT * FROM conversations WHERE id=?", (conversation_id,)).fetchone())
-
-
-def record_session(conn: sqlite3.Connection, conversation_id: int, session_id: Optional[str]) -> Optional[str]:
-    """Map a conversation with no session yet to the session its turn is in: that is how a name's
-    first turn becomes the session the name stands for. A session is exactly one conversation, so if
-    another conversation already holds this session (a wake named it by its id before it was mapped
-    here), that one is merged into this one. Call inside a transaction.
-
-    Returns None when nothing needed doing or it was done quietly, and otherwise a sentence for the log
-    saying what was merged or why the session could not be mapped."""
-    if not isinstance(session_id, str) or not SESSION_ID_RE.match(session_id):
-        return None
-    session_id = session_id.lower()
-    mine = conn.execute("SELECT agent, session_id FROM conversations WHERE id=?", (conversation_id,)).fetchone()
-    if mine is None or mine["session_id"] is not None:
-        return None
-    other = conn.execute("SELECT id, name FROM conversations WHERE agent=? AND session_id=? AND id<>?",
-                         (mine["agent"], session_id, conversation_id)).fetchone()
-    note = None
-    if other is not None:
-        if other["name"] is not None or conn.execute(
-                "SELECT 1 FROM wakes WHERE conversation_id=? AND state='running'", (other["id"],)).fetchone():
-            return (f"session {session_id} is already conversation {other['name'] or other['id']}; "
-                    f"conversation {conversation_id} was left without it")
-        conn.execute("UPDATE wakes SET conversation_id=? WHERE conversation_id=?", (conversation_id, other["id"]))
-        conn.execute("UPDATE turns SET conversation_id=? WHERE conversation_id=?", (conversation_id, other["id"]))
-        conn.execute("DELETE FROM conversations WHERE id=?", (other["id"],))
-        note = f"session {session_id} was also conversation {other['id']}; merged into conversation {conversation_id}"
-    conn.execute("UPDATE conversations SET session_id=? WHERE id=?", (session_id, conversation_id))
-    return note
-
-
-def record_turn_session(conn: sqlite3.Connection, turn_id: int, session_id: Optional[str]) -> Optional[str]:
-    """What a gateway turn's session-start hook calls: the turn is in ``session_id``, so its
-    conversation is mapped to it before the agent can act. Call inside a transaction."""
-    row = conn.execute("SELECT conversation_id FROM turns WHERE id=? AND outcome IS NULL", (turn_id,)).fetchone()
-    if row is None or not isinstance(session_id, str) or not SESSION_ID_RE.match(session_id):
-        return None
-    conn.execute("UPDATE turns SET session_id=? WHERE id=?", (session_id.lower(), turn_id))
-    return record_session(conn, row["conversation_id"], session_id)
-
-
-def note_failure(conn: sqlite3.Connection, conversation_id: int, now: float, retry_s: float,
-                 retry_max_s: float) -> float:
-    """A turn failed. The conversation waits twice as long as after the failure before, up to a cap.
-    Returns when it may be tried again."""
-    failures = conn.execute("SELECT failures FROM conversations WHERE id=?", (conversation_id,)).fetchone()[0] + 1
-    retry_at = now + min(retry_s * 2 ** min(failures - 1, 60), retry_max_s)
-    conn.execute("UPDATE conversations SET failures=?, retry_at=? WHERE id=?", (failures, retry_at, conversation_id))
-    return retry_at
-
-
-def note_success(conn: sqlite3.Connection, conversation_id: int) -> None:
-    conn.execute("UPDATE conversations SET failures=0, retry_at=NULL WHERE id=?", (conversation_id,))
-
-
-class Exclusion:
-    """The conversations that have a turn running. A conversation is entered by at most one turn."""
-
-    def __init__(self):
-        self._inside: set = set()
-
-    def enter(self, conversation_id: int) -> bool:
-        if conversation_id in self._inside:
-            return False
-        self._inside.add(conversation_id)
-        return True
-
-    def leave(self, conversation_id: int) -> None:
-        self._inside.discard(conversation_id)
-
-    def __contains__(self, conversation_id: int) -> bool:
-        return conversation_id in self._inside
-
-
-@dataclass(frozen=True)
-class OpenSession:
-    session_id: str
-    pid: int
-    started: Optional[str]
-    agent: Optional[str]
-
-
-def record_open(sessions_dir: Path, session_id: str, pid: int, started: Optional[str], agent: Optional[str]) -> None:
-    sessions_dir.mkdir(parents=True, exist_ok=True)
-    body = json.dumps({"session": session_id, "pid": pid, "started": started, "agent": agent})
-    fd, tmp = tempfile.mkstemp(dir=sessions_dir, prefix=".record-")
-    with os.fdopen(fd, "w") as f:
-        f.write(body)
-    os.replace(tmp, sessions_dir / f"{session_id}.{pid}.json")
-
-
-def clear_open(sessions_dir: Path, session_id: str, pid: Optional[int] = None) -> None:
-    pattern = f"{session_id}.{pid}.json" if pid is not None else f"{session_id}.*.json"
-    for path in sessions_dir.glob(pattern):
-        path.unlink(missing_ok=True)
-
-
-def _records(sessions_dir: Path):
-    try:
-        entries = sorted(sessions_dir.glob("*.json"))
-    except OSError:
+def started(conn: sqlite3.Connection, *, session_id: str, agent: str, pid: int, transcript: Optional[str],
+            is_main: bool, now: float, hold) -> None:
+    """A session started, came back, or took over its process from another; one that only says so again,
+    as after a compaction, is as it was. ``is_main`` makes it the agent's main conversation, which is how
+    that follows a person who clears it."""
+    pstart = proc.start_time(pid)
+    before = session(conn, session_id)
+    if is_running(before) and (before["pid"], before["pstart"]) == (pid, pstart):
         return
-    for path in entries:
-        try:
-            data = json.loads(path.read_text())
-            yield path, OpenSession(data["session"], int(data["pid"]), data.get("started"), data.get("agent"))
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
+    _interrupt(conn, session_id, now, hold)
+    for other in conn.execute("SELECT session_id FROM sessions WHERE pid=? AND ended_at IS NULL AND session_id<>?",
+                              (pid, session_id)).fetchall():
+        ended(conn, other["session_id"], pid, now, hold)
+    conn.execute("INSERT OR REPLACE INTO sessions(session_id, agent, pid, pstart, transcript, started_at) "
+                 "VALUES (?,?,?,?,?,?)", (session_id, agent, pid, pstart, transcript, now))
+    if is_main:
+        conn.execute("INSERT INTO mains(agent, session_id) VALUES (?,?) "
+                     "ON CONFLICT(agent) DO UPDATE SET session_id=excluded.session_id", (agent, session_id))
 
 
-def open_sessions(sessions_dir: Path, session_id: Optional[str] = None) -> list:
-    """The sessions a person has open: recorded, and still running as the process that was recorded.
-    A record whose process has gone is removed. With ``session_id``, only that session is looked at."""
-    found = []
-    for path, record in _records(sessions_dir):
-        if session_id is not None and record.session_id.lower() != session_id.lower():
-            continue
-        if proc.is_same_process(record.pid, record.started):
-            found.append(record)
-        else:
-            path.unlink(missing_ok=True)
-    return found
+def ended(conn: sqlite3.Connection, session_id: str, pid: int, now: float, hold) -> None:
+    if conn.execute("UPDATE sessions SET ended_at=? WHERE session_id=? AND pid=? AND ended_at IS NULL",
+                    (now, session_id, pid)).rowcount:
+        _interrupt(conn, session_id, now, hold)
 
 
-def is_open(sessions_dir: Path, session_id: str) -> bool:
-    return bool(open_sessions(sessions_dir, session_id))
+def settle_gone(conn: sqlite3.Connection, agent: str, now: float, hold) -> None:
+    """A session whose process has gone said nothing on its way out: end it, and the turn it was in."""
+    for row in conn.execute("SELECT * FROM sessions WHERE agent=? AND ended_at IS NULL", (agent,)).fetchall():
+        if not is_running(row):
+            ended(conn, row["session_id"], row["pid"], now, hold)
+
+
+# The main one --------------------------------------------------------------------------------------
+
+def main(conn: sqlite3.Connection, agent: str) -> Optional[sqlite3.Row]:
+    return conn.execute("SELECT * FROM mains WHERE agent=?", (agent,)).fetchone()
+
+
+def begin_anew(conn: sqlite3.Connection, agent: str) -> None:
+    """The next start is of a new main conversation: the owner asked for one."""
+    conn.execute("DELETE FROM mains WHERE agent=?", (agent,))
+
+
+def trying(conn: sqlite3.Connection, agent: str, now: float, delay) -> None:
+    """A try at starting the main session is under way. It counts until the session has stayed up, so one
+    that keeps dying young is waited for as long as one that won't start."""
+    conn.execute("INSERT OR IGNORE INTO mains(agent) VALUES (?)", (agent,))
+    tries = main(conn, agent)["tries"] + 1
+    conn.execute("UPDATE mains SET tries=?, retry_at=? WHERE agent=?", (tries, now + delay(tries), agent))
+
+
+def note_problem(conn: sqlite3.Connection, agent: str, problem: Optional[str]) -> None:
+    conn.execute("UPDATE mains SET problem=? WHERE agent=?", (problem, agent))
+
+
+def note_settled(conn: sqlite3.Connection, agent: str) -> None:
+    conn.execute("UPDATE mains SET tries=0, retry_at=NULL WHERE agent=? AND tries>0", (agent,))
+
+
+def has_had_a_turn(conn: sqlite3.Connection, session_id: str) -> bool:
+    return conn.execute("SELECT 1 FROM turns WHERE session_id=?", (session_id,)).fetchone() is not None
+
+
+# Turns --------------------------------------------------------------------------------------------
+
+def turn(conn: sqlite3.Connection, session_id: str, prompt_id: str) -> Optional[sqlite3.Row]:
+    return conn.execute("SELECT * FROM turns WHERE session_id=? AND prompt_id=?", (session_id, prompt_id)).fetchone()
+
+
+def begin_turn(conn: sqlite3.Connection, agent: str, session_id: str, prompt_id: str, now: float, hold) -> int:
+    """A turn is one prompt and everything that happens until the session is idle again, so a session has
+    one at a time: an earlier one still open never finished."""
+    _interrupt(conn, session_id, now, hold)
+    return conn.execute("INSERT INTO turns(agent, session_id, prompt_id, started_at) VALUES (?,?,?,?)",
+                        (agent, session_id, prompt_id, now)).lastrowid
+
+
+def end_turn(conn: sqlite3.Connection, turn_id: int, outcome: str, now: float, hold) -> None:
+    """Can come more than once for a turn: a hook may keep one going after it first stopped."""
+    conn.execute("UPDATE turns SET ended_at=?, outcome=? WHERE id=?", (now, outcome, turn_id))
+    if outcome == FINISHED:
+        wake.finish(conn, turn_id, now)
+    else:
+        wake.release(conn, turn_id, now, hold)
+
+
+def _interrupt(conn: sqlite3.Connection, session_id: str, now: float, hold) -> None:
+    for row in conn.execute("SELECT id FROM turns WHERE session_id=? AND ended_at IS NULL", (session_id,)).fetchall():
+        end_turn(conn, row["id"], INTERRUPTED, now, hold)
+
+
+def recent_turns(conn: sqlite3.Connection, agent: str, limit: int) -> list:
+    return conn.execute("SELECT t.*, (SELECT group_concat(DISTINCT w.source) FROM wakes w WHERE w.turn_id=t.id) "
+                        "AS woken_by FROM turns t WHERE t.agent=? ORDER BY t.id DESC LIMIT ?", (agent, limit)).fetchall()
+
+
+def ended_turns(conn: sqlite3.Connection, since: float, until: float) -> list:
+    return conn.execute("SELECT * FROM turns WHERE ended_at > ? AND ended_at <= ? ORDER BY ended_at",
+                        (since, until)).fetchall()
