@@ -54,7 +54,7 @@ class FakeClaude:
 
     def entries(self, event: str) -> list:
         try:
-            lines = (self.dir / "log.jsonl").read_text().splitlines()
+            *lines, _unfinished = (self.dir / "log.jsonl").read_text().split("\n")
         except FileNotFoundError:
             return []
         return [e for e in map(json.loads, lines) if e["event"] == event]
