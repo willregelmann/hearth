@@ -61,10 +61,6 @@ class FakeClaude:
 
     @property
     def starts(self) -> list:
-        """What each session was started with, once every one under way has run all its start hooks: Hearth
-        counts a session as running from the first of them."""
-        wait_until(lambda: {e["job"] for e in self.entries("starting")} <= {e["job"] for e in self.entries("start")},
-                   "every session to have started")
         return self.entries("start")
 
     def settled(self) -> None:
