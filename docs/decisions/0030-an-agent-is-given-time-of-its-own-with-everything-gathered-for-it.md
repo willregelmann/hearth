@@ -18,7 +18,7 @@ Chosen option: the third. What is shown, the short prompt, the hours and that mi
 * Claude Code's recurring tasks end after a set number of days, live in one session, and can't gather anything first.
 * The interval is counted from when the session last came up or was last given time, whichever is later, so a machine that was off gives nothing extra when it returns.
 * What the agent said at the end of its own time is kept in a file beside its page and shown the next time. The record of turns still holds no reply text.
-* A command's output is shown whole or not at all, because it can carry marks that cutting would break.
+* A command's output that is too long is cut at its start, at a line, because the newest entries matter most and come last. The room is shared evenly among the commands, so a long one can't crowd out the next. An entry of several lines can lose its beginning, and with it the mark of who said it.
 
 ### Consequences
 

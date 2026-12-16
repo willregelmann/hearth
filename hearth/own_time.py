@@ -53,13 +53,30 @@ def gather(agent: Agent, before: Optional[sqlite3.Row], now: float, room: int) -
     """What the turn is shown, so that the agent doesn't have to remember to look for it."""
     parts = [ABOUT, page.show(agent), _last_time(agent, before, now)]
     room -= len("\n\n".join(parts))
-    for command, printed in _outputs(agent):
-        part = f"`{command}` printed:\n{printed}"
-        if len(part) + 2 > room:
-            part = f"`{command}` printed {len(printed)} characters, more than there is room for here. Run it to see them."
+    outputs = _outputs(agent)
+    for waiting, (command, printed) in zip(range(len(outputs), 0, -1), outputs):
+        part = _newest(command, printed, room // waiting - 2)
         parts.append(part)
         room -= len(part) + 2
     return "\n\n".join(parts)
+
+
+def _newest(command: str, printed: str, room: int) -> str:
+    """What a command printed, or its last whole lines that fit: the newest come last."""
+    whole = f"`{command}` printed:\n{printed}"
+    if len(whole) <= room:
+        return whole
+    lines = printed.split("\n")
+    room -= len(_shortened(command, len(lines), len(lines)))
+    kept = 0
+    while room >= len(lines[-1 - kept]) + 1:
+        room -= len(lines[-1 - kept]) + 1
+        kept += 1
+    return "\n".join((_shortened(command, len(lines) - kept, len(lines)), *lines[len(lines) - kept:]))
+
+
+def _shortened(command: str, left_out: int, lines: int) -> str:
+    return f"`{command}` printed {lines} lines, and the first {left_out} are left out here for room. Run it to see them all:"
 
 
 def _last_time(agent: Agent, before: Optional[sqlite3.Row], now: float) -> str:

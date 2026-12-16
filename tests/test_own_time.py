@@ -13,7 +13,7 @@ def own_turns(home) -> list:
 def test_a_quiet_agent_is_given_time_with_what_it_needs_gathered_for_it(home, root, fake):
     mark = '<said by="Ada" id="note-7">tea & toast?</said>'
     (root / "recent").write_text(mark.replace("&", "&amp;"))
-    register(home, root, "ash", *OFTEN, f'show = ["cat {root}/recent", "echo this one fails; exit 3", "yes | head -9000"]')
+    register(home, root, "ash", *OFTEN, f'show = ["cat {root}/recent", "echo this one fails; exit 3", "seq 9000"]')
     (home.agents / "ash" / "page.md").write_text("An unfinished idea: kites")
     agent(home, "ash")
     wait_until(lambda: len(fake.prompts()) >= 2, "time of its own, twice")
@@ -21,7 +21,9 @@ def test_a_quiet_agent_is_given_time_with_what_it_needs_gathered_for_it(home, ro
     for shown in first, second:
         assert len(shown) < 10_000 and "Nobody asked for anything" in shown and "An unfinished idea: kites" in shown
         assert mark.replace("&", "&amp;") in shown and "this one fails" in shown and "it exited 3" in shown
-        assert "more than there is room for" in shown
+        head, *newest = shown[shown.index("`seq 9000` printed"):].split("\n")
+        assert newest == [str(n) for n in range(9001 - len(newest), 9001)] and len(newest) > 100
+        assert f"the first {9000 - len(newest)} are left out" in head
     assert SECRET_REPLY not in first and SECRET_REPLY in second
 
 

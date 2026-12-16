@@ -11,5 +11,5 @@ What to do with it is the agent's judgment. That what it might need is in front 
 - Time is given only between the hours its manifest names, and never more often than it says.
 - A conversation in use is not interrupted: time is given only after it has been quiet, and never in a turn that is under way. What is due comes first.
 - **Time that passed while the agent was down is not made up.** It isn't a [wake](../primitives/WAKE.md), and nothing is owed.
-- What a command prints is shown as it is, or not at all when there is no room for it, and then the agent is told so. A command that fails or takes too long costs only its own part.
+- **What a command prints is shown as it is. When there is no room for all of it, its last whole lines are shown, and the agent is told how much was left out and how to see it.** So a command prints the newest last. One that fails or takes too long costs only its own part.
 - An agent whose manifest gives it no time of its own is never begun on its own account.

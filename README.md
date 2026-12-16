@@ -96,7 +96,7 @@ When a wake is due, it starts a turn in the conversation it is for, or joins the
 
 An agent whose manifest has an `[own_time]` table gets a turn in which nobody asked for anything, when its main conversation has been quiet. It is shown its page, what it said at the end of its last such turn, and what each command under `show` prints. It is told that doing nothing is a fine answer. Time missed while the machine was off is not made up.
 
-The commands run with `sh`, in the agent's working directory and with its environment, each for at most 15 seconds. Their output is shown unchanged. Output there is no room for is replaced by a line saying how long it was, so keep it to a couple of thousand characters.
+The commands run with `sh`, in the agent's working directory and with its environment, each for at most 15 seconds. Their output is shown unchanged. They share a few thousand characters, and of a longer output only the last whole lines are shown, with how many were left out, so have a command print the newest last.
 
 ## The plugin
 
