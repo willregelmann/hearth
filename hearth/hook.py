@@ -111,15 +111,16 @@ def prompt(data: dict, env: Mapping[str, str], home: Home, now: float) -> Option
     config = home.config(env)
     with opened(home) as conn, transaction(conn):
         conversation.close_others(conn, session_id, prompt_id, now, config.delay)
+        joins = conversation.turn(conn, session_id, prompt_id) is not None
         text, wakes, begun_by, before = None, [], deliver.came_from(data.get("prompt", "")), None
-        if conversation.turn(conn, session_id, prompt_id) is None and begun_by != conversation.PERSON and deliver.is_spent(conn, home, agent, now):
+        if not joins and begun_by != conversation.PERSON and deliver.is_spent(conn, home, agent, now):
             return _refuses("This agent has had as many turns today as its manifest allows without a person typing.")
         if deliver.is_signal(data.get("prompt", "")):
             due = deliver.due_here(conn, config, agent, session_id, now)
             if due:
                 text, wakes = deliver.compose(due, session_id, now)
                 begun_by = conversation.WAKE
-            elif conversation.turn(conn, session_id, prompt_id) is not None:
+            elif joins:
                 text = "Nothing is due now. Hearth also signals to see whether a long turn is still under way."
             elif deliver.has_own_time(conn, home, config, agent, session_id, now):
                 begun_by, before = conversation.OWN_TIME, own_time.last(conn, agent)
