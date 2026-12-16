@@ -83,9 +83,8 @@ def _last_time(agent: Agent, before: Optional[sqlite3.Row], now: float) -> str:
     if before is None:
         return "This is the first time you have had time of your own."
     when = f"You last had time of your own at {stamp(before['started_at'])}, {duration(now - before['started_at'])} ago"
-    try:
-        reply = _what_it_did(agent).read_text()
-    except FileNotFoundError:
+    reply = _what_it_did(agent).read_text() if _what_it_did(agent).exists() else ""
+    if not reply:
         return f"{when}."
     return f"{when}. What you said at the end of it:\n" + said(reply, by=None, id=f"hearth-own-time-{before['id']}")
 

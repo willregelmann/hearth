@@ -47,6 +47,7 @@ def test_an_agent_whose_turns_fail_is_not_given_time_until_it_may_try_again(home
     agent(home, "ash")
     first, again = wait_until(lambda: own_turns(home) if len(own_turns(home)) == 2 else None, "time of its own, twice")
     assert again["started_at"] - first["ended_at"] >= 4
+    assert SECRET_REPLY not in fake.shown()
 
 
 def test_time_is_given_only_between_the_manifests_hours(home, root, fake):
