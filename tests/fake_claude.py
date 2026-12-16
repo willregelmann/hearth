@@ -34,8 +34,9 @@ INHERITED = ("PATH", "HOME", "FAKE_CLAUDE_DIR", "CLAUDE_CONFIG_DIR")
 
 
 def log(event: str, **entry) -> None:
-    with open(CTRL / "log.jsonl", "a") as f:
-        f.write(json.dumps({"event": event, "t": time.time(), **entry}) + "\n")
+    # Unbuffered: a line written in pieces could have another process's line in the middle.
+    with open(CTRL / "log.jsonl", "ab", buffering=0) as f:
+        f.write((json.dumps({"event": event, "t": time.time(), **entry}) + "\n").encode())
 
 
 def there(name: str) -> bool:
