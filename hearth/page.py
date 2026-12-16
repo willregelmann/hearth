@@ -6,7 +6,7 @@ from hearth.agent import Agent
 
 # Claude Code replaces hook output over 10,000 characters with a preview of it, and the page is also shown
 # beside other things.
-LIMIT = 6000
+LIMIT = 4000
 
 SEED = """# {name}
 

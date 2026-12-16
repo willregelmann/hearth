@@ -19,7 +19,7 @@ def test_every_session_starts_with_the_page_in_full_as_it_is_now_after_a_compact
     agent(home, "ash")
     assert PAGE in opening(fake.starts[0])
     page = home.agents / "ash" / "page.md"
-    page.write_text(PAGE + "\nAn idea: " + "x" * 5000)
+    page.write_text(PAGE + "\nAn idea: " + "x" * 3500)
     fake.type(main_session(home), "/compact")
     wait_until(lambda: len(fake.starts) == 2, "the compaction")
     assert page.read_text() in opening(fake.starts[1])
@@ -37,9 +37,9 @@ def test_hearth_never_writes_over_a_page(home, root, fake):
 
 def test_a_page_too_long_to_show_whole_says_so_to_the_agent_and_on_status(home, root, fake):
     add(home, root)
-    (home.agents / "ash" / "page.md").write_text("x" * 7000)
+    (home.agents / "ash" / "page.md").write_text("x" * 5000)
     agent(home, "ash")
-    assert "only its first 6000 are shown" in opening(fake.starts[0])
+    assert "only its first 4000 are shown" in opening(fake.starts[0])
     assert status(home)["page"]["unseen"] == 1000
 
 
