@@ -95,7 +95,6 @@ workdir = "~/work/ash"          # where the main conversation works; default: a 
 config_dir = "~/.claude"        # Claude Code's configuration directory; default: one of its own in Hearth's home
 model = "sonnet"                # optional
 permission_mode = "auto"        # any mode Claude Code accepts; this is the default
-unasked_turns_a_day = 100       # how many turns a day can begin without a person typing; this is the default
 may = ["..."]                   # what the agent is told it may do without asking; replaces the default list
 needs_a_yes = ["..."]           # what needs your yes first; replaces the default list
 tell = "notify-me"              # run when the agent stops working, and when that is over
@@ -155,7 +154,7 @@ Every session starts by telling the agent what it may do without asking and what
 
 In auto mode, the `needs_a_yes` list is also given to the model that judges each action, as `autoMode.soft_deny`, beside Claude Code's own rules. This is a judgment and not a boundary: it reads what a command does, and can be wrong both ways. The `may` list is not given to it, so an agent will sometimes be refused something on that list. To loosen that, add a sentence to `autoMode.allow` after `"$defaults"`, in `settings.json` in the agent's configuration directory. An entry there overrides Claude Code's own soft blocks, so keep it narrow.
 
-At most `unasked_turns_a_day` turns a day begin without a person typing, whether from wakes, time of its own, background work or other sessions. One that failed, as each does at your plan's limit, isn't counted. Past that, wakes wait for the next day and what you type still works. A message Claude Code itself delivers from another session, or its notice that background work ended, is refused past the limit and not kept. Claude Code's own scheduling tools are switched off, because what they start can't be told from what you type when it arrives.
+Nothing limits how many turns begin without a person typing, whether from wakes, time of its own, background work or other sessions, except your plan. `hearth status` shows how many there were today. Claude Code's own scheduling tools are switched off, because what they start can't be told from what you type when it arrives.
 
 ## Time of its own
 
@@ -184,7 +183,6 @@ While `hearth keep` runs, it runs the manifest's `tell` command when one of thes
 | `down` | The main conversation can't be kept running |
 | `signed-out` | The agent has to be signed in again |
 | `failing` | Several turns in a row have failed, as they do at your plan's limit |
-| `limit` | The agent has had its day's turns that nobody typed |
 | `silent` | No turn has finished for as long as `silent_after` |
 
 The news is on the command's standard input. `HEARTH_PROBLEM_STATE` is `began` or `over`, and `HEARTH_AGENT` names the agent. The command runs with `sh` in the agent's directory in Hearth's home, for at most 30 seconds. One that fails is tried again later and shows on `hearth status`. Nothing is told while `hearth keep` itself isn't running.

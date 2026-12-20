@@ -44,13 +44,12 @@ def _agent(home: Home, config: Config, conn: sqlite3.Connection, name: str, now:
     out["problems"] = [{"kind": p["kind"], "since": p["since"], "over_at": p["over_at"], "text": p["text"],
                         "told_at": p["told_at"], "failure": p["failure"]} for p in tell.of(conn, name)]
     out["beside"] = [{"session": r["session_id"], "since": r["started_at"]} for r in running if r["session_id"] != main_id]
-    spent = deliver.is_spent(conn, home, name, now)
-    out["unasked_turns_today"] = {"had": conversation.unasked_today(conn, name, now), "spent": spent}
+    out["unasked_turns_today"] = conversation.unasked_today(conn, name, now)
     unreached = ("the main conversation is not running" if main_row is None else
                  None if conversation.is_monitored(main_row) else "nothing reaches the main conversation now")
     rests_until = conversation.rests_until(conn, name, config.delay)
     out["wakes"] = [{"id": w["id"], "source": w["source"], "session": w["session_id"], "state": w["state"],
-                     "attempts": w["attempts"], "why": waiting(w, unreached, spent, rests_until, now)}
+                     "attempts": w["attempts"], "why": waiting(w, unreached, rests_until, now)}
                     for w in wake.listing(conn, agent=name)]
     out["turns"] = [{"session": t["session_id"], "started_at": t["started_at"], "ended_at": t["ended_at"],
                      "outcome": t["outcome"], "begun_by": t["begun_by"], "woken_by": t["woken_by"]}
@@ -67,7 +66,7 @@ def _plugins(home: Home, config: Config, agent: agents.Agent) -> list:
             for s in agents.plugin_states(agent, installed, problem)]
 
 
-def waiting(w: sqlite3.Row, unreached: Optional[str], spent: bool, rests_until: float, now: float) -> str:
+def waiting(w: sqlite3.Row, unreached: Optional[str], rests_until: float, now: float) -> str:
     """Why a wake isn't done."""
     if w["state"] == wake.RUNNING:
         return "shown to a turn that is running"
@@ -75,8 +74,6 @@ def waiting(w: sqlite3.Row, unreached: Optional[str], spent: bool, rests_until: 
         return f"due {stamp(w['not_before'])}"
     if (w["held_until"] or 0) > now:
         return f"its last turn did not finish; shown again after {stamp(w['held_until'])}"
-    if spent:
-        return "due; the agent has had its turns for today, so it waits for tomorrow"
     if rests_until > now:
         return f"due; the agent's last turn failed, so the next one is given after {stamp(rests_until)}"
     return f"due; {unreached or 'waiting for a turn to take it'}"
@@ -109,8 +106,7 @@ def render(report: dict) -> str:
         if a["own_time"]:
             lines.append(f"  time of its own: every {duration(a['own_time']['every_s'])}, last "
                          + (stamp(a["own_time"]["last"]) if a["own_time"]["last"] else "never"))
-        lines.append(f"  turns nobody typed today: {a['unasked_turns_today']['had']}"
-                     + (", which is ALL IT GETS" if a["unasked_turns_today"]["spent"] else ""))
+        lines.append(f"  turns nobody typed today: {a['unasked_turns_today']}")
         lines += [f"  plugin {p['plugin']}: " + ("loads" if p["loads"] else f"DOES NOT LOAD: {p['detail']}")
                   for p in a["plugins"]]
         lines += [f"  wake {w['id']} from {w['source']}: {w['why']}" for w in a["wakes"]]

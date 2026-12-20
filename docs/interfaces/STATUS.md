@@ -13,7 +13,7 @@ What Hearth reports about its [agents](../primitives/AGENT.md), to an operator o
 | Plugins | Per agent, each declared plugin and whether it loads, with the reason when it does not |
 | Page | Per agent, where its [page](../primitives/PAGE.md) is, and whether it is too long to be shown whole |
 | Wakes | Per agent, each [wake](../primitives/WAKE.md) that isn't done, with what it is waiting for |
-| Turns nobody typed | Per agent, how many it has had today, and whether that is all it gets |
+| Turns nobody typed | Per agent, how many it has had today |
 | Own time | Per agent, how often it is given [time of its own](../capabilities/GIVE-TIME.md), and when it last was |
 | Recent turns | Per agent, when each ran, how it ended, and what began it |
 

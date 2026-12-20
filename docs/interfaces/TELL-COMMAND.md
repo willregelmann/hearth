@@ -7,7 +7,7 @@ The command an [agent's](../primitives/AGENT.md) manifest names for [telling](..
 | Direction | What crosses |
 |---|---|
 | Out | On its standard input, the news in a sentence or two |
-| Out | In its environment, which problem it is (`HEARTH_PROBLEM`: `down`, `signed-out`, `failing`, `limit` or `silent`), whether it `began` or is `over` (`HEARTH_PROBLEM_STATE`), and the agent's own environment |
+| Out | In its environment, which problem it is (`HEARTH_PROBLEM`: `down`, `signed-out`, `failing` or `silent`), whether it `began` or is `over` (`HEARTH_PROBLEM_STATE`), and the agent's own environment |
 | In | Whether it worked: zero, or anything else, with the reason on its standard error |
 
 ## Invariants

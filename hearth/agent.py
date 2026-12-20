@@ -21,11 +21,10 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 MANIFEST = "agent.toml"
 
 _TOP_KEYS = {"workdir", "config_dir", "model", "permission_mode", "env", "claude_args", "plugin", "marketplace",
-             "own_time", "unasked_turns_a_day", "may", "needs_a_yes", "tell", "silent_after"}
+             "own_time", "may", "needs_a_yes", "tell", "silent_after"}
 # What Claude Code accepts for --permission-mode.
 PERMISSION_MODES = ("acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan")
 DEFAULT_PERMISSION_MODE = "auto"
-DEFAULT_UNASKED_TURNS_A_DAY = 100
 
 MAY = (
     "Doing anything in the agent's own working directory and in the agent's own repositories",
@@ -121,7 +120,6 @@ class Agent:
     plugins: tuple = ()
     marketplaces: tuple = ()
     own_time: Optional[OwnTime] = None
-    unasked_turns_a_day: int = DEFAULT_UNASKED_TURNS_A_DAY
     may: tuple = MAY
     needs_a_yes: tuple = NEEDS_A_YES
     tell: Optional[str] = None
@@ -252,9 +250,6 @@ def parse(name: str, path: Path, text: str) -> Agent:
             raise ManifestError("each [[marketplace]] needs a source and nothing else")
         marketplaces.append(entry["source"])
 
-    limit = doc.get("unasked_turns_a_day", DEFAULT_UNASKED_TURNS_A_DAY)
-    if type(limit) is not int or limit < 0:
-        raise ManifestError("unasked_turns_a_day must be a whole number, 0 or more")
     tell = doc.get("tell")
     if tell is not None and (not isinstance(tell, str) or not tell.strip()):
         raise ManifestError("tell must be a command")
@@ -271,7 +266,7 @@ def parse(name: str, path: Path, text: str) -> Agent:
     return Agent(name=name, manifest=path, workdir=workdir, config_dir=config_dir, model=model, env=env,
                  claude_args=tuple(claude_args), permission_mode=permission_mode, plugins=tuple(plugins),
                  marketplaces=tuple(marketplaces), own_time=_own_time(doc["own_time"]) if "own_time" in doc else None,
-                 unasked_turns_a_day=limit, tell=tell, silent_after_s=silent_after_s, **allowances)
+                 tell=tell, silent_after_s=silent_after_s, **allowances)
 
 
 def _own_time(table) -> OwnTime:

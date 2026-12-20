@@ -8,7 +8,6 @@ Time, which is what makes a [wake](../primitives/WAKE.md) due and another try co
 |---|---|
 | Not-before time reached | Makes a wake due |
 | An interval has passed, within the hours a manifest names, and the conversation is quiet | Makes the agent due [time of its own](../capabilities/GIVE-TIME.md) |
-| A new day begins, by the machine's clock | Gives each agent its turns for the day |
 | The time an agent may be silent has passed | Makes its silence a problem to [tell](../capabilities/TELL.md) |
 | Delay after a turn that didn't finish has passed | Makes the wakes it was shown due again |
 | Delay after the agent's last failed turn has passed | Lets it be given a turn again |
