@@ -1,5 +1,7 @@
 # An agent has a daily limit on turns nobody typed, and a list of what needs its owner's yes
 
+The daily limit on turns nobody typed superseded by ADR-0033.
+
 ## Context and Problem Statement
 
 An agent acts unasked, and wakes, own time, background work and messages from other sessions all begin turns. The owner wants a daily limit on turns nobody typed, and wants the agent told what it may do without asking and what needs a yes, with as much of that enforced as Claude Code can (2026-12-15). Where is the count kept, and how is the list enforced?

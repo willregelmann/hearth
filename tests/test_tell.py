@@ -82,17 +82,6 @@ def test_turns_that_fail_one_after_another_are_told_with_the_reason_until_one_fi
     stays(told, ("failing", "began"), ("failing", "over"))
 
 
-def test_the_daily_limit_is_told(home, root, fake, keeper, owner):
-    told = owner("unasked_turns_a_day = 1")
-    keeper()
-    main_session(home)
-    quiet()
-    assert told() == []
-    hearth(home, "wake", "--agent", "ash", "--note", "PRIVATE-NOTE")
-    stays(told, ("limit", "began"))
-    assert "PRIVATE-NOTE" not in (root / "told").read_text()
-
-
 def test_an_agent_silent_for_too_long_is_told_and_over_when_it_finishes_a_turn(home, root, fake, keeper, owner):
     told = owner('silent_after = "2s"')
     keeper()

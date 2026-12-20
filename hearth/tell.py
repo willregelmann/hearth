@@ -13,7 +13,7 @@ from hearth.agent import Agent
 from hearth.home import Home
 from hearth.times import duration, stamp
 
-DOWN, SIGNED_OUT, FAILING, LIMIT, SILENT = "down", "signed-out", "failing", "limit", "silent"
+DOWN, SIGNED_OUT, FAILING, SILENT = "down", "signed-out", "failing", "silent"
 # One start or turn that fails is often put right by the next.
 TRIES = 3
 COMMAND_S = 30.0
@@ -34,9 +34,6 @@ def found(conn: sqlite3.Connection, agent: Agent, sign_in_ended: bool, how_to_si
     elif len(failed) >= TRIES:
         wrong[FAILING] = (f"{name}'s last {len(failed)} turns have failed. Claude Code says ({failed[-1]['error']}): "
                           f"{failed[-1]['error_text']} What is due is tried again, less and less often, until a turn finishes.")
-    if conversation.unasked_today(conn, name, now) >= agent.unasked_turns_a_day:
-        wrong[LIMIT] = (f"{name} has had its {agent.unasked_turns_a_day} turns for today that nobody typed. Its wakes wait "
-                        "for tomorrow. What you type still works.")
     heard = conversation.last_heard(conn, name)
     if agent.silent_after_s is not None and heard is not None and now - heard >= agent.silent_after_s:
         wrong[SILENT] = f"{name} has finished no turn since {stamp(heard)}, {duration(now - heard)} ago."

@@ -1,56 +1,25 @@
-"""What an agent may do, and how often without being asked (docs/primitives/AGENT.md)."""
-from conftest import agent, hearth, main_session, quiet, register, status, wait_until, wakes
+"""What an agent may do (docs/primitives/AGENT.md)."""
+from conftest import agent, hearth, main_session, register, status, wait_until, wakes
 
 
-def raise_wake(home, note: str) -> None:
-    hearth(home, "wake", "--agent", "ash", "--note", note)
-
-
-def test_past_the_daily_limit_only_a_person_begins_a_turn_and_wakes_stay_owed(home, root, fake):
-    manifest = register(home, root, "ash", "unasked_turns_a_day = 1", "[own_time]", 'every = "1s"', 'quiet = "1s"').manifest
-    raise_wake(home, "within the limit")
+def test_status_shows_how_many_turns_nobody_typed_today_without_those_that_failed(home, root, fake):
+    register(home, root)
     agent(home, "ash")
-    wait_until(lambda: wakes(home)["within the limit"] == "done", "the first wake")
-    raise_wake(home, "past it")
-    fake.send(main_session(home), "<task-notification>\n<summary>Background work ended</summary>\n</task-notification>")
-    quiet(2.5)
-    fake.type(main_session(home), "hello")
-    wait_until(lambda: len(fake.entries("turn-end")) == 2, "the typed turn")
-    assert [p["prompt"] for p in fake.prompts()][1:] == ["hello"]
-    assert wakes(home)["past it"] == "pending" and "today" in status(home)["wakes"][0]["why"]
-    manifest.write_text(manifest.read_text().replace("a_day = 1", "a_day = 2"))
-    wait_until(lambda: wakes(home)["past it"] == "done", "the owed wake")
 
+    def finishes(turns: int) -> None:
+        wait_until(lambda: len(fake.entries("turn-end")) == turns, f"turn {turns} to end")
 
-def test_a_turn_that_only_looks_typed_is_one_of_those_it_gets_in_a_day(home, root, fake):
-    register(home, root, "ash", "unasked_turns_a_day = 1")
-    agent(home, "ash")
-    fake.send(main_session(home), "Carry on from where you left off.")
-    wait_until(lambda: fake.entries("turn-end"), "the turn to end")
-    raise_wake(home, "past it")
-    quiet()
-    assert wakes(home)["past it"] == "pending" and "today" in status(home)["wakes"][0]["why"]
-
-
-def test_a_turn_that_failed_is_not_one_of_those_it_gets_in_a_day(home, root, fake):
-    register(home, root, "ash", "unasked_turns_a_day = 1")
-    agent(home, "ash")
     fake.set("fail")
-    raise_wake(home, "answer me")
-    wait_until(lambda: len(fake.entries("turn-end")) == 2, "two failed turns")
+    fake.send(main_session(home), "<task-notification>\n<summary>Background work ended</summary>\n</task-notification>")
+    finishes(1)
     fake.unset("fail")
-    wait_until(lambda: wakes(home)["answer me"] == "done", "a turn that finishes")
-
-
-def test_what_arrives_past_the_limit_still_joins_a_turn_a_person_began(home, root, fake):
-    register(home, root, "ash", "unasked_turns_a_day = 0")
-    agent(home, "ash")
-    fake.set("hold")
     fake.type(main_session(home), "hello")
-    wait_until(fake.prompts, "the typed turn")
-    fake.send(main_session(home), "<cross-session-message from=\"wren\">hi</cross-session-message>")
-    wait_until(lambda: len(fake.prompts()) == 2, "the message to join it")
-    fake.unset("hold")
+    finishes(2)
+    fake.send(main_session(home), "Carry on from where you left off.")   # only looks typed
+    finishes(3)
+    hearth(home, "wake", "--agent", "ash", "--note", "look")
+    wait_until(lambda: wakes(home)["look"] == "done", "the wake")
+    assert status(home)["unasked_turns_today"] == 2
 
 
 def test_an_agent_is_told_what_it_may_do_and_claude_code_holds_it_to_what_needs_a_yes(home, root, fake):

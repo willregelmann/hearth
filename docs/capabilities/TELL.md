@@ -2,7 +2,7 @@
 
 Telling the owner when an [agent](../primitives/AGENT.md) has stopped working, and when it works again. Hearth looks for what is wrong with each agent it [keeps](KEEP.md), and runs the command the agent's manifest names with the news. How the news reaches the owner is that command's affair.
 
-What counts as a problem: the main [conversation](../primitives/CONVERSATION.md) can't be kept running, the sign-in has ended, several turns in a row have failed, the day's turns that nobody typed are used up, or no turn has finished for longer than the manifest allows.
+What counts as a problem: the main [conversation](../primitives/CONVERSATION.md) can't be kept running, the sign-in has ended, several turns in a row have failed, or no turn has finished for longer than the manifest allows.
 
 ## Invariants
 
